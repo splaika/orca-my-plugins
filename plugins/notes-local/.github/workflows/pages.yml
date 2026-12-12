@@ -1,0 +1,75 @@
+name: Publish the web page
+
+# Builds the project's page on GitHub Pages from main: the cover, made from the README, and the
+# code reference by TypeDoc (site/). TypeDoc reads the code with the plugin's tsconfig, which
+# extends the Orca typings, so it installs the Orca CLI as the checks do. A pull request builds it
+# too, so a broken page shows before the merge, but only main publishes it.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publication at a time; a newer push waits rather than cancels one halfway
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
+
+      - name: Install the Orca CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          tag=$(gh api repos/stablyai/orca/releases/latest --jq .tag_name)
+          asset="orca-ide_${tag#v}_amd64.deb"
+          digest=$(gh api "repos/stablyai/orca/releases/tags/$tag" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+          gh release download "$tag" --repo stablyai/orca --pattern "$asset"
+          echo "${digest#sha256:}  $asset" | sha256sum --check -
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "./$asset"
+          mkdir bin && ln -s /opt/Orca/resources/bin/orca-ide bin/orca
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          bin/orca --version
+
+      - run: orca plugin types .
+      - run: npm ci
+      - run: npm ci --prefix site
+      - run: npm run build --prefix site
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/out
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

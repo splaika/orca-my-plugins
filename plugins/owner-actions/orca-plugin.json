@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 2,
+  "id": "owner-actions",
+  "name": "あなた待ち",
+  "version": "0.1.0",
+  "description": "全 Bot の「あなた待ち」を、どの Bot のどの会話から来たか付きで一覧にするサイドバー。",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "owner-actions",
+        "title": "あなた待ち",
+        "icon": "bell",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "owner-actions.open",
+        "title": "あなた待ちの一覧を開く"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "owner-actions-count",
+        "text": "あなた待ち",
+        "tooltip": "押すと一覧を開く",
+        "command": "owner-actions.open"
+      }
+    ]
+  },
+  "capabilities": []
+}

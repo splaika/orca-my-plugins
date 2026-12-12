@@ -1,0 +1,17 @@
+{
+  "comment": "plugins/<name> <- devFolder. sync.ps1 reads only this file. Add a plugin by adding one line here.",
+  "exclude": {
+    "dirs": ["node_modules", ".orca", ".git", ".claude", "cache", "out", "dist", "coverage", ".turbo", ".cache"],
+    "files": [".git", "CLAUDE.md", "*.log", "queue.jsonl", "dashboard.html", ".env", ".env.*", "*.sqlite", "*.db"]
+  },
+  "plugins": [
+    { "name": "owner-actions",    "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\dragonfish\\bot-overview" },
+    { "name": "artifact-list",    "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\artifact-list-panel" },
+    { "name": "verdict-inbox",    "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\haddock" },
+    { "name": "aquarium",         "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\aquarium-panel" },
+    { "name": "health-dashboard", "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\hawkfish\\health-dashboard" },
+    { "name": "notes-local",      "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\obsidian-notes-pr\\owner-build" },
+    { "name": "office-viewer",    "devFolder": "C:\\dev\\office-viewer" }
+  ]
+}
+

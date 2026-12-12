@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 2,
+  "id": "aquarium",
+  "name": "水族館",
+  "version": "0.1.0",
+  "icon": "images/icon.png",
+  "description": "右サイドバーにドット絵の水族館を出す。魚・クラゲ・タツノオトシゴ・カニが泳ぎ、水を押すとエサが落ちる。ネットにもファイルにもつながない。",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "aquarium",
+        "title": "水族館",
+        "icon": "star",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": []
+}
