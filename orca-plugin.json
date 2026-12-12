@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "office-viewer",
+  "name": "Office Viewer",
+  "version": "0.1.0",
+  "description": "Read-only preview of PowerPoint, Word and Excel files inside Orca. Works offline and never writes to the file.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "office-viewer",
+        "title": "Office Viewer",
+        "extensions": [
+          ".pptx",
+          ".pptm",
+          ".docx",
+          ".xlsx",
+          ".xlsm"
+        ],
+        "entry": "editor/main.ts",
+        "contentKind": "bytes",
+        "frame": "isolated"
+      }
+    ]
+  }
+}
