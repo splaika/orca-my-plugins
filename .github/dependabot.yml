@@ -1,0 +1,64 @@
+# Keeps the development types current: Dependabot opens the pull requests, and the checks
+# workflow (types, tests and orca plugin check) says whether they are safe to merge.
+version: 2
+
+updates:
+    - package-ecosystem: "npm"
+      directory: "/"
+      assignees:
+          - "moilolon"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+      open-pull-requests-limit: 5
+      # package.json holds exact versions (no ^ or ~): every update rewrites it, not only the lockfile
+      versioning-strategy: "increase"
+      commit-message:
+          prefix: "chore"
+          include: "scope"
+      groups:
+          # One pull request for all the minor and patch updates of the week
+          minor-and-patch:
+              update-types:
+                  - "minor"
+                  - "patch"
+      # A major update comes alone, in its own pull request: it may need changes in the code
+      ignore:
+          # Follows the Node version Orca runs plugin workers on (Node 24, Electron 43), changed by hand with it
+          - dependency-name: "@types/node"
+            update-types:
+                - "version-update:semver-major"
+
+    # The web page's tooling (TypeDoc and the TypeScript it supports), apart from the plugin's
+    - package-ecosystem: "npm"
+      directory: "/site"
+      assignees:
+          - "moilolon"
+      schedule:
+          interval: "weekly"
+          day: "monday"
+      open-pull-requests-limit: 5
+      versioning-strategy: "increase"
+      commit-message:
+          prefix: "chore"
+          include: "scope"
+      groups:
+          site-minor-and-patch:
+              update-types:
+                  - "minor"
+                  - "patch"
+      ignore:
+          # TypeDoc supports TypeScript up to 6: a major comes in only when TypeDoc takes it
+          - dependency-name: "typescript"
+            update-types:
+                - "version-update:semver-major"
+
+    - package-ecosystem: "github-actions"
+      directory: "/"
+      assignees:
+          - "moilolon"
+      schedule:
+          interval: "monthly"
+      commit-message:
+          prefix: "chore"
+          include: "scope"

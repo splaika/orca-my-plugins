@@ -1,0 +1,10 @@
+node_modules/
+.orca/
+# Worktrees of agent sessions and Orca workspaces
+.claude/worktrees/
+# Images the worker copies out of the vaults for Orca's Image component
+cache/
+
+# The web page: its tooling and what it builds
+site/node_modules/
+site/out/

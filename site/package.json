@@ -1,0 +1,14 @@
+{
+  "name": "orca-obsidian-notes-site",
+  "private": true,
+  "description": "The project's web page on GitHub Pages: a cover from the README and the code reference by TypeDoc. Kept apart from the plugin: TypeDoc needs TypeScript 6, the plugin is checked with TypeScript 7.",
+  "type": "module",
+  "scripts": {
+    "build": "typedoc && node build.mjs"
+  },
+  "devDependencies": {
+    "markdown-it": "15.0.3",
+    "typedoc": "0.28.20",
+    "typescript": "6.0.3"
+  }
+}

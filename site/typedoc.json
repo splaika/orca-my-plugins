@@ -1,0 +1,21 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Obsidian Notes for Orca",
+  "entryPoints": ["../src"],
+  "entryPointStrategy": "expand",
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "**/*.check.ts"],
+  "tsconfig": "../tsconfig.json",
+  "out": "out/reference",
+  "readme": "reference.md",
+  "excludeExternals": true,
+  "useFirstParagraphOfCommentAsSummary": true,
+  "sourceLinkTemplate": "https://github.com/moilolon/orca-obsidian-notes/blob/{gitRevision}/{path}#L{line}",
+  "favicon": "../assets/icon.png",
+  "titleLink": "../",
+  "navigationLinks": {
+    "Home": "../",
+    "GitHub": "https://github.com/moilolon/orca-obsidian-notes"
+  },
+  "hideGenerator": true,
+  "treatWarningsAsErrors": false
+}
