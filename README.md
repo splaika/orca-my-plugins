@@ -8,15 +8,15 @@
 
 | プラグイン | 何をするか | 入れる1行 |
 |---|---|---|
-| あなた待ち (`owner-actions`) | 全 Bot の「あなた待ち」を、どの Bot のどの会話から来たか付きで一覧にする | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/owner-actions` |
-| アーティファクト一覧 (`artifact-list`) | Claude が作ったアーティファクトとチャットの図を新しい順に並べ、押すと開く | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/artifact-list` |
-| 判定の受付箱 (`verdict-inbox`) | URL を貼って Enter で受け付け、Curator が5分ごとに判定する | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/verdict-inbox` |
-| 水族館 (`aquarium`) | 右サイドバーにドット絵の水族館を出す（ネットにもファイルにもつながない） | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/aquarium` |
-| 体調ダッシュボード (`health-dashboard`) | Vault の `00_HOME/_health/dashboard.html` を右サイドパネルで見る（その PC に Vault がある場合だけ表示される） | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/health-dashboard` |
-| Obsidian Notes (local build) (`notes-local`) | Obsidian の Vault のノートをサイドバーで読む | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/notes-local` |
-| Office Viewer (`office-viewer`) | PowerPoint・Word・Excel を読み取り専用でプレビューする | `orca plugin install https://github.com/splaika/orca-my-plugins/tree/main/plugins/office-viewer` |
+| あなた待ち (`owner-actions`) | 全 Bot の「あなた待ち」を、どの Bot のどの会話から来たか付きで一覧にする | `orca plugin install splaika/orca-my-plugins@owner-actions` |
+| アーティファクト一覧 (`artifact-list`) | Claude が作ったアーティファクトとチャットの図を新しい順に並べ、押すと開く | `orca plugin install splaika/orca-my-plugins@artifact-list` |
+| 判定の受付箱 (`verdict-inbox`) | URL を貼って Enter で受け付け、Curator が5分ごとに判定する | `orca plugin install splaika/orca-my-plugins@verdict-inbox` |
+| 水族館 (`aquarium`) | 右サイドバーにドット絵の水族館を出す（ネットにもファイルにもつながない） | `orca plugin install splaika/orca-my-plugins@aquarium` |
+| 体調ダッシュボード (`health-dashboard`) | Vault の `00_HOME/_health/dashboard.html` を右サイドパネルで見る（その PC に Vault がある場合だけ表示される） | `orca plugin install splaika/orca-my-plugins@health-dashboard` |
+| Obsidian Notes (local build) (`notes-local`) | Obsidian の Vault のノートをサイドバーで読む | `orca plugin install splaika/orca-my-plugins@notes-local` |
+| Office Viewer (`office-viewer`) | PowerPoint・Word・Excel を読み取り専用でプレビューする | `orca plugin install splaika/orca-my-plugins@office-viewer` |
 
-更新: `orca plugin update --all`（`main` の最新コミットに追いつく。権限が増えた更新だけ再承認を求められる）。
+`@<名前>` はプラグインごとのブランチ（そのプラグインだけをルートに置いたもの）。更新は `orca plugin update --all` で、そのブランチの最新コミットに追いつく。権限が増えた更新だけ再承認を求められる。タグは使わない。
 
 ## 元にしたもの・ライセンス
 
@@ -27,5 +27,5 @@
 ## 仕組み（この PC 側）
 
 - `plugins.json`: どのプラグインをどの開発フォルダから写すかの対応表と、写さないもの（`node_modules`・`.orca`・`.git`・データファイルなど）。
-- `scripts/sync.ps1`: 開発フォルダ → `plugins/<name>` に写し、`orca plugin validate` を通し、公開前チェック（`scripts/scan.ps1`）を通ったときだけ `sync: <日時>` でコミットし、パッチのタグ（vX.Y.Z）を1つ上げて push する。変化がなければ何もせず終わる。ログは `%LOCALAPPDATA%\orca-my-plugins-sync.log`。
+- `scripts/sync.ps1`: 開発フォルダ → `plugins/<name>` に写し、`orca plugin validate` を通し、公開前チェック（`scripts/scan.ps1`）を通ったときだけ `sync: <日時>` でコミットし、main と各プラグインのブランチを push する（強制 push はしない）。変化がなければ何もせず終わる。ログは `%LOCALAPPDATA%\orca-my-plugins-sync.log`。
 - `scripts/scan.ps1`: トークン・API キー・メールアドレス・個人名・個人のパス・Vault のパス・データファイルを探す。見つかったら push しない。

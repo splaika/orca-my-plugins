@@ -1,13 +1,13 @@
 <#
   Copy every dev folder listed in plugins.json into plugins/<name>, validate each,
-  run the public-safety scan on what changed, then commit "sync: <date>", bump the
-  patch tag (vX.Y.Z) and push. Non-interactive.
+  run the public-safety scan on what changed, then commit "sync: <date>", push main and
+  fast-forward one branch per plugin (plugin at the branch root). Non-interactive.
 
   Exit codes: 0 = pushed or nothing changed, 1 = scan found something (nothing pushed),
               2 = a dev folder is missing / copy or validate failed / git failed (nothing pushed).
   Log: %LOCALAPPDATA%\orca-my-plugins-sync.log
 
-  -NoPush : copy + validate + scan only (no commit, no tag, no push).
+  -NoPush : copy + validate + scan only (no commit, no push).
 #>
 param([switch]$NoPush)
 
@@ -68,31 +68,43 @@ try {
 
   G add -A | Out-Null
   $changed = @(G diff --cached --name-only) | Where-Object { $_ -and $_ -notmatch '^(warning|fatal):' }
-  if ($changed.Count -eq 0) { Quit 0 'no changes' }
-  Log ("changed files: {0}" -f $changed.Count)
-
-  # Public-safety scan on every changed file (deleted files are skipped by the scanner).
-  $paths = $changed | ForEach-Object { Join-Path $repo ($_ -replace '/', '\') }
-  $scan = & (Join-Path $PSScriptRoot 'scan.ps1') -Files $paths
-  if ($LASTEXITCODE -ne 0) {
-    G reset --quiet | Out-Null
-    $scan | ForEach-Object { Log "scan: $_" }
-    Quit 1 'blocked: public-safety scan found something; nothing committed or pushed'
+  $committed = $false
+  if ($changed.Count -gt 0) {
+    Log ("changed files: {0}" -f $changed.Count)
+    # Public-safety scan on every changed file (deleted files are skipped by the scanner).
+    $paths = $changed | ForEach-Object { Join-Path $repo ($_ -replace '/', '\') }
+    $scan = & (Join-Path $PSScriptRoot 'scan.ps1') -Files $paths
+    if ($LASTEXITCODE -ne 0) {
+      G reset --quiet | Out-Null
+      $scan | ForEach-Object { Log "scan: $_" }
+      Quit 1 'blocked: public-safety scan found something; nothing committed or pushed'
+    }
+    if ($NoPush) { G reset --quiet | Out-Null; Quit 0 'NoPush: copy, validate and scan passed; not committed' }
+    $msg = 'sync: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    G commit --quiet -m $msg | Out-Null
+    $committed = $true
   }
+  if ($NoPush) { Quit 0 'no changes' }
 
-  if ($NoPush) { G reset --quiet | Out-Null; Quit 0 'NoPush: copy, validate and scan passed; not committed' }
+  # main: push if ahead (also retries a push that failed on an earlier run).
+  G fetch --quiet origin | Out-Null
+  $ahead = [int](@(G rev-list --count origin/main..main) | Select-Object -Last 1)
+  if ($ahead -gt 0) { G push --quiet origin main | Out-Null; Log "pushed main ($ahead commit(s))" }
 
-  $msg = 'sync: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')
-  G commit --quiet -m $msg | Out-Null
+  # One branch per plugin with the plugin at its root: `orca plugin install splaika/orca-my-plugins@<name>`
+  # installs it and `orca plugin update --all` follows that branch. subtree split is deterministic,
+  # so each push is a fast-forward (never forced).
+  $moved = @()
+  foreach ($p in $cfg.plugins) {
+    $split = @(G subtree split --prefix="plugins/$($p.name)" main) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -Last 1
+    if (-not $split) { Quit 2 "error: $($p.name): subtree split gave no commit" }
+    $remote = & git.exe -C $repo rev-parse -q --verify "refs/remotes/origin/$($p.name)" 2>$null
+    if ($remote -ne $split) { G push --quiet origin "${split}:refs/heads/$($p.name)" | Out-Null; $moved += $p.name }
+  }
+  if ($moved.Count -gt 0) { Log ("pushed plugin branches: {0}" -f ($moved -join ', ')) }
 
-  # Bump the patch tag so installs that follow version tags also move.
-  $last = @(G tag --list 'v*.*.*' --sort=-v:refname) | Select-Object -First 1
-  if ($last -match '^v(\d+)\.(\d+)\.(\d+)$') { $tag = 'v{0}.{1}.{2}' -f $Matches[1], $Matches[2], ([int]$Matches[3] + 1) } else { $tag = 'v0.1.0' }
-  G tag -a $tag -m $msg | Out-Null
-
-  G push --quiet origin main | Out-Null
-  G push --quiet origin $tag | Out-Null
-  Quit 0 "pushed $msg as $tag"
+  if ($committed -or $ahead -gt 0 -or $moved.Count -gt 0) { Quit 0 'done: changes pushed' }
+  Quit 0 'no changes'
 }
 catch {
   Quit 2 "error: $($_.Exception.Message)"
