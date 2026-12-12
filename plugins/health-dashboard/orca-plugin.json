@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 2,
+  "id": "health-dashboard",
+  "name": "体調ダッシュボード",
+  "version": "0.1.0",
+  "description": "Vault の _health/dashboard.html（毎朝 Vital が更新）を右のサイドパネルで見る。",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "health-dashboard",
+        "title": "体調ダッシュボード",
+        "icon": "activity",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": []
+}

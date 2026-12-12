@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- Chart.js 4.4.1 (MIT) bundled: the panel cannot reach the CDN the dashboard names. -->
+    <script src="./vendor/chart.umd.min.js"></script>
+    <style id="panel-style">
+      html,
+      body {
+        overflow-x: hidden;
+        max-width: 100%;
+      }
+      #bar {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        background: var(--orca-background);
+        border-bottom: 1px solid var(--orca-border);
+        font: 12px var(--orca-font-sans, system-ui, sans-serif);
+        color: var(--orca-muted-foreground);
+      }
+      #status {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #reload {
+        flex: none;
+        font: inherit;
+        color: var(--orca-secondary-foreground);
+        background: var(--orca-secondary);
+        border: 1px solid var(--orca-border);
+        border-radius: var(--orca-radius, 6px);
+        padding: 2px 10px;
+        cursor: pointer;
+      }
+      #reload:hover {
+        background: var(--orca-accent);
+        color: var(--orca-accent-foreground);
+      }
+      #dash {
+        padding: 4px 10px 16px;
+        min-width: 0;
+      }
+      #error {
+        margin: 10px;
+        color: var(--orca-destructive);
+        font: 12px var(--orca-font-sans, system-ui, sans-serif);
+        white-space: pre-wrap;
+      }
+      /* Fit the dashboard's layout to a narrow panel without changing the dashboard file. */
+      #dash .kpis {
+        grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)) !important;
+      }
+      #dash .kpi .v {
+        font-size: 18px !important;
+        overflow-wrap: anywhere;
+      }
+      #dash .box {
+        width: 100%;
+        min-width: 0;
+      }
+      #dash canvas {
+        max-width: 100%;
+      }
+      #dash .note {
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bar">
+      <span id="status">読み込み中…</span>
+      <button id="reload" type="button">更新</button>
+    </div>
+    <div id="error" hidden></div>
+    <div id="dash"></div>
+    <script>
+      const statusEl = document.getElementById('status')
+      const errorEl = document.getElementById('error')
+      const dashEl = document.getElementById('dash')
+      let lastHtml = null
+      let lastMtime = null
+
+      // The dashboard reads shadcn-style variables (--background, --chart-1 ...) and appends alpha
+      // to hex colours, so hand it Orca's theme colours as #rrggbb.
+      // Translucent colours (borders are often rgba) are flattened onto the panel background.
+      const probeCanvas = document.createElement('canvas')
+      probeCanvas.width = probeCanvas.height = 1
+      const probe = probeCanvas.getContext('2d', { willReadFrequently: true })
+      function toHex(value, under) {
+        if (!value) return ''
+        probe.clearRect(0, 0, 1, 1)
+        probe.fillStyle = '#000000'
+        probe.fillStyle = under || '#000000'
+        probe.fillRect(0, 0, 1, 1)
+        probe.fillStyle = '#000001'
+        probe.fillStyle = value
+        if (probe.fillStyle === '#000001') return ''
+        probe.fillRect(0, 0, 1, 1)
+        const [r, g, b] = probe.getImageData(0, 0, 1, 1).data
+        return '#' + [r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')
+      }
+      const THEME_MAP = {
+        '--background': '--orca-background',
+        '--foreground': '--orca-foreground',
+        '--card': '--orca-card',
+        '--border': '--orca-border',
+        '--muted': '--orca-muted',
+        '--muted-foreground': '--orca-muted-foreground',
+        '--destructive': '--orca-destructive'
+      }
+      function applyTheme() {
+        const root = document.documentElement
+        const cs = getComputedStyle(root)
+        const bg = toHex(cs.getPropertyValue('--orca-background').trim())
+        for (const [name, orcaName] of Object.entries(THEME_MAP)) {
+          const hex = toHex(cs.getPropertyValue(orcaName).trim(), bg)
+          if (hex) root.style.setProperty(name, hex)
+          else root.style.removeProperty(name)
+        }
+        const radius = cs.getPropertyValue('--orca-radius').trim()
+        if (radius) root.style.setProperty('--radius', radius)
+        const font = cs.getPropertyValue('--orca-font-sans').trim()
+        if (font) root.style.setProperty('--font-sans', font)
+      }
+
+      function showError(message) {
+        errorEl.hidden = !message
+        errorEl.textContent = message || ''
+      }
+
+      function formatTime(ms) {
+        if (!ms) return '—'
+        const d = new Date(ms)
+        const p = (n) => String(n).padStart(2, '0')
+        return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`
+      }
+
+      function render(html) {
+        if (window.Chart) Object.values(Chart.instances).forEach((c) => c.destroy())
+        document.querySelectorAll('style[data-dashboard]').forEach((s) => s.remove())
+        applyTheme()
+
+        const doc = new DOMParser().parseFromString(html, 'text/html')
+        for (const style of doc.querySelectorAll('style')) {
+          const el = document.createElement('style')
+          el.dataset.dashboard = ''
+          el.textContent = style.textContent
+          // Before the panel's own rules, so the narrow-width fixes win.
+          document.head.insertBefore(el, document.getElementById('panel-style'))
+        }
+        const code = [...doc.querySelectorAll('script:not([src])')].map((s) => s.textContent)
+        doc.querySelectorAll('script').forEach((s) => s.remove())
+        dashEl.innerHTML = doc.body.innerHTML
+
+        if (!window.Chart) {
+          showError('Chart.js を読み込めませんでした（vendor/chart.umd.min.js）。')
+          return
+        }
+        // One scope per render, so the dashboard's top-level consts can run again on refresh.
+        window.__hdError = (e) => showError('ダッシュボードの描画で止まりました: ' + (e && e.message))
+        const script = document.createElement('script')
+        script.textContent = `(function(){try{\n${code.join('\n;\n')}\n}catch(e){window.__hdError(e)}})();`
+        document.body.appendChild(script)
+        script.remove()
+      }
+
+      async function load() {
+        statusEl.textContent = '読み込み中…'
+        try {
+          const file = await orca.plugin.request('dashboard.get')
+          if (file.html == null) {
+            statusEl.textContent = 'ファイルがありません'
+            showError(`${file.path}\n${file.error || ''}`)
+            return
+          }
+          showError('')
+          lastHtml = file.html
+          lastMtime = file.mtimeMs
+          render(file.html)
+          statusEl.textContent = `ファイル更新 ${formatTime(file.mtimeMs)}`
+        } catch (error) {
+          statusEl.textContent = '読み込めませんでした'
+          showError(`${error.code || ''} ${error.message || error}`)
+        }
+      }
+
+      // Cheap check used on focus and every few minutes, in case the worker was asleep.
+      async function checkChanged() {
+        try {
+          const { mtimeMs } = await orca.plugin.request('dashboard.stat')
+          if (mtimeMs !== lastMtime) await load()
+        } catch {}
+      }
+
+      document.getElementById('reload').addEventListener('click', () => void load())
+      orca.plugin.on('dashboard.changed', () => void load())
+      orca.on('theme', () => {
+        if (lastHtml) render(lastHtml)
+      })
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) void checkChanged()
+      })
+      window.addEventListener('focus', () => void checkChanged())
+      setInterval(() => void checkChanged(), 5 * 60 * 1000)
+
+      void load()
+    </script>
+  </body>
+</html>

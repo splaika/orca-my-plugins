@@ -1,0 +1,95 @@
+{
+  "manifestVersion": 2,
+  "id": "artifact-list",
+  "name": "アーティファクト一覧",
+  "version": "0.1.0",
+  "description": "この PC で Claude が作った claude.ai のアーティファクトと Orca のチャットの図を、Bot のチャットも含めて新しい順に右サイドバーへ並べ、押すと開く。santii90/orca-plugin-artifact-viewer を元にした改造版。",
+  "author": {
+    "name": "splaika",
+    "url": "https://github.com/splaika"
+  },
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "アーティファクト一覧パネル（元のプラグインの画像）"
+  },
+  "screenshots": [],
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "artifacts",
+        "title": "アーティファクト一覧",
+        "icon": "blocks",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggleSidebar",
+        "title": "アーティファクト一覧: 右サイドバーの表示・非表示",
+        "action": "sidebar.right.toggle"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "cliPath",
+        "title": "Orca CLI の場所（空でよい）",
+        "description": "orca.exe が自動で見つからないときだけ、その場所を入れる。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "claudeDirs",
+        "title": "Claude の設定フォルダ（空でよい）",
+        "description": "projects フォルダを持つフォルダを1行に1つ（例: ~/.claude）。空なら自動で探す。",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "placeholder": "~/.claude"
+      },
+      {
+        "key": "visualPreviews",
+        "title": "プレビュー画像",
+        "description": "開いた項目の小さな画像をこの PC の中だけで作る。Windows では遅いので最初は切ってある。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "browserPath",
+        "title": "プレビュー用ブラウザの場所（空でよい）",
+        "description": "msedge.exe / chrome.exe が自動で見つからないときだけ入れる。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
