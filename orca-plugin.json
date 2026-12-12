@@ -1,0 +1,41 @@
+{
+  "manifestVersion": 2,
+  "id": "verdict-inbox",
+  "name": "判定の受付箱",
+  "version": "0.1.0",
+  "description": "URL を貼って Enter を押すと受け付け、AppData の verdict-inbox/queue.jsonl に1行足す右サイドバー。Curator が5分ごとに決まった1つの会話で読んで判定する。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "verdict-inbox",
+        "title": "判定の受付箱",
+        "icon": "flag",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "chatId",
+        "title": "開く会話の id（空でよい）",
+        "description": "「会話を開く」で開く Curator の会話。空なら、5分ごとの自動実行が動く会話（ba9f59a7-9a67-4ae9-9585-1da0d3d5cda1）を開く。自動実行を作り直して会話が変わったときだけ入れる。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
