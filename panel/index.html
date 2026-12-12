@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>アーティファクト</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="av-app">
+      <header class="av-head">
+        <div class="av-titlebar">
+          <h1 class="av-title">アーティファクト</h1>
+          <span class="av-spacer"></span>
+          <div id="av-views" class="av-tog" role="radiogroup" aria-label="表示" hidden></div>
+          <button id="av-refresh" class="av-iconbtn" type="button" title="読み込み直す" aria-label="読み込み直す"></button>
+        </div>
+        <div id="av-ctx" class="av-ctx"></div>
+        <div class="av-controls">
+          <label class="av-search">
+            <span id="av-search-icon" class="av-search-icon"></span>
+            <input id="av-q" type="text" placeholder="題名・Bot・ファイル名で探す" aria-label="探す" autocomplete="off" spellcheck="false" />
+            <kbd id="av-q-kbd" aria-hidden="true">/</kbd>
+            <button id="av-q-clear" class="av-iconbtn av-iconbtn-xs" type="button" title="消す" aria-label="検索を消す" hidden></button>
+          </label>
+          <div id="av-scope" class="av-seg" role="radiogroup" aria-label="範囲"></div>
+          <label class="av-source">
+            <span class="av-source-label">作ったところ</span>
+            <select id="av-source" aria-label="作った Bot・プロジェクトで絞る"></select>
+          </label>
+          <div class="av-filterrow">
+            <div id="av-kinds" class="av-chips" role="group" aria-label="種類で絞る"></div>
+            <button id="av-groupby" class="av-grp" type="button" hidden></button>
+          </div>
+        </div>
+      </header>
+      <div id="av-banner" class="av-banner" role="alert" hidden></div>
+      <main id="av-scroll" class="av-scroll">
+        <div id="av-root" class="av-root"></div>
+      </main>
+      <footer id="av-foot" class="av-foot" hidden>
+        <span id="av-foot-dot" class="av-foot-dot"></span>
+        <span id="av-foot-sync"></span>
+        <span class="av-spacer"></span>
+        <span id="av-foot-n"></span>
+      </footer>
+      <div id="av-toast" class="av-toast" role="status" aria-live="polite" hidden></div>
+    </div>
+    <script src="model.js"></script>
+    <script src="views/list.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
