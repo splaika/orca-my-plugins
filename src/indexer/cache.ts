@@ -3,8 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { FileState } from './parse.ts'
 
-// 2: also indexes claude-artifacts MCP publishes (older caches skipped those lines, so rescan).
-export const CACHE_VERSION = 2
+export const CACHE_VERSION = 1
 
 export type CacheData = {
   version: number
