@@ -60,6 +60,8 @@ type SetupOpts = {
   runCli?: (args: string[]) => Promise<unknown>
   ctx?: unknown
   settings?: Record<string, string | boolean>
+  /** What the plugin's storage holds before the worker starts. */
+  storage?: Record<string, unknown>
   /** Projects folders that exist (default: ~/.claude/projects). */
   existing?: string[]
   query?: IndexerLike['query']
@@ -70,6 +72,7 @@ type SetupOpts = {
   chatScratchDir?: string
   /** Files that exist for the visual check (default: every file). */
   fileExists?: (p: string) => boolean
+  fileChangedAt?: (p: string) => number | null
   /** Records default-browser opens; absent = the worker has no external opener. */
   external?: string[]
   /** Text of files the worker reads (bot.json). */
@@ -108,6 +111,7 @@ async function setup(opts: SetupOpts = {}) {
     thumbsDir: opts.thumbsDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'worker-thumbs-')),
     thumbIo: opts.thumbIo,
     fileExists: opts.fileExists ?? (() => true),
+    fileChangedAt: opts.fileChangedAt ?? (() => null),
     chatScratchDir: opts.chatScratchDir ?? path.join(os.tmpdir(), 'no-such-chat-scratch'),
     checkFile: async () => {},
     trashFile: async (f: string) => {
@@ -123,7 +127,8 @@ async function setup(opts: SetupOpts = {}) {
       'workspace.list': { workspaces: rows, truncated: false },
       ...opts.results
     },
-    settings: opts.settings
+    settings: opts.settings,
+    storage: opts.storage as never
   })
   let orca!: OrcaWorkerApi
   const worker = await mountWorker(
@@ -246,7 +251,7 @@ test('open builds the exact CLI args for the focused worktree', async () => {
   const { worker, cliCalls } = await setup()
   const r = await worker.request('artifacts.open', { key: 'claude:a' })
   assert.deepEqual(r, { ok: true, where: 'orca' })
-  assert.deepEqual(cliCalls[0].args, ['tab', 'create', '--url', 'https://claude.ai/code/artifact/a', '--worktree', 'path:C:/dev/app'])
+  assert.deepEqual(cliCalls[0].args, ['tab', 'create', '--url', 'https://claude.ai/code/artifact/a', '--worktree', 'path:C:/dev/app', '--focus'])
   assert.equal(cliCalls[0].timeout, 15000)
   const v = await worker.request('artifacts.open', { key: 'visual:c/x.html' })
   assert.deepEqual(v, { ok: true, where: 'orca' })
@@ -254,28 +259,33 @@ test('open builds the exact CLI args for the focused worktree', async () => {
   await worker.deactivate()
 })
 
-test('open focuses the created tab; a failed focus still counts as opened', async () => {
+test('open shows the created tab with --focus in one CLI run; an Orca without that flag gets tab switch', async () => {
   const ok = await setup({ runCli: async (args) => (args[1] === 'create' ? { browserPageId: 'page-3' } : { switched: 1 }) })
   assert.deepEqual(await ok.worker.request('artifacts.open', { key: 'visual:c/x.html' }), { ok: true, where: 'orca' })
-  assert.deepEqual(ok.cliCalls.map((c) => c.args.slice(0, 2).join(' ')), ['tab create', 'tab switch'])
-  assert.deepEqual(ok.cliCalls[1].args, ['tab', 'switch', '--page', 'page-3', '--worktree', 'path:C:/dev/app', '--focus'])
+  assert.deepEqual(ok.cliCalls.map((c) => c.args[1]), ['create', 'list']) // the list only learns the redirected id, in the background
+  assert.equal(ok.cliCalls[0].args.at(-1), '--focus')
   await ok.worker.deactivate()
 
-  const bad = await setup({
+  const old = await setup({
     runCli: async (args) => {
+      if (args[1] === 'create' && args.includes('--focus')) throw new CliError('cli_failed', 'Unknown flag --focus for command: tab create')
       if (args[1] === 'create') return { browserPageId: 'page-4' }
-      throw new CliError('cli_failed', 'no such tab')
+      throw new CliError('cli_failed', 'no such tab') // a failed focus still counts as opened
     }
   })
-  assert.deepEqual(await bad.worker.request('artifacts.open', { key: 'visual:c/x.html' }), { ok: true, where: 'orca' })
-  await bad.worker.deactivate()
+  assert.deepEqual(await old.worker.request('artifacts.open', { key: 'visual:c/x.html' }), { ok: true, where: 'orca' })
+  assert.deepEqual(old.cliCalls.map((c) => c.args[1]), ['create', 'create', 'switch', 'list'])
+  assert.deepEqual(old.cliCalls[2].args, ['tab', 'switch', '--page', 'page-4', '--worktree', 'path:C:/dev/app', '--focus'])
+  await old.worker.request('artifacts.open', { key: 'claude:a' })
+  assert.deepEqual(old.cliCalls.slice(4).map((c) => c.args[1]), ['create', 'switch', 'list'], 'the missing flag is remembered')
+  await old.worker.deactivate()
 })
 
 test('open beside splits right when no item is open yet; an unknown mode is rejected before the CLI', async () => {
   const s = await setup({ runCli: async (args) => (args[1] === 'create' ? { browserPageId: 'page-5' } : args[1] === 'list' ? { tabs: [] } : { switched: 1 }) })
   assert.deepEqual(await s.worker.request('artifacts.open', { key: 'visual:c/x.html', mode: 'beside' }), { ok: true, where: 'orca' })
-  assert.deepEqual(s.cliCalls.map((c) => c.args[1]), ['list', 'create', 'switch'])
-  assert.deepEqual(s.cliCalls[1].args.slice(-2), ['--split', 'right'])
+  assert.deepEqual(s.cliCalls.map((c) => c.args[1]), ['list', 'create', 'list'])
+  assert.deepEqual(s.cliCalls[1].args.slice(-3), ['--split', 'right', '--focus'])
   const before = s.cliCalls.length
   await assert.rejects(s.worker.request('artifacts.open', { key: 'visual:c/x.html', mode: 'float' } as never), /mode/)
   assert.equal(s.cliCalls.length, before)
@@ -690,7 +700,7 @@ test('refresh full clears stored thumbs; visualPreviews=false disables thumbs an
   const off = await setup({ settings: { visualPreviews: 'false' }, runCli: async (a) => (cliCalls.push(a), captureCli()(a)) })
   await off.worker.request('artifacts.open', { key: 'claude:a' })
   await sleep(40) // negative assertion: settle time for a capture that must not start
-  assert.deepEqual(cliCalls.map((c) => `${c[0]} ${c[1]}`), ['tab create', 'tab switch'])
+  assert.deepEqual(cliCalls.map((c) => `${c[0]} ${c[1]}`), ['tab create', 'tab list'])
   assert.equal((await off.worker.request('artifacts.thumb', { key: 'visual:c/x.html' })).kind, 'none')
   await off.worker.deactivate()
 })
@@ -761,38 +771,148 @@ test('chat visuals with no transcript are listed under "会話の記録なし" a
   await worker.deactivate()
 })
 
-test('the next item joins the pane of the item opened before as a tab: no split between items', async () => {
-  const open: { browserPageId: string; url: string; active: boolean }[] = [
-    { browserPageId: 'other', url: 'https://example.com/', active: true } // a page that is not ours is never an anchor
-  ]
+/**
+ * A stand-in for Orca's tabs: `tab switch` fails for a page that is not open, as the real CLI does, and
+ * claude.ai sends an artifact's address on to another id.
+ */
+function fakeTabs(open: { browserPageId: string; url: string; active: boolean }[] = []) {
   let n = 0
-  const s = await setup({
-    runCli: async (args) => {
-      if (args[1] === 'list') return { tabs: open }
+  return {
+    open,
+    runCli: async (args: string[]) => {
+      if (args[1] === 'list') return { tabs: open.map((t) => ({ ...t })) }
       if (args[1] === 'create') {
         const id = `p${++n}`
-        open.push({ browserPageId: id, url: args[3], active: false })
+        for (const t of open) t.active = false
+        open.push({ browserPageId: id, url: args[3].replace(/^https:\/\/claude\.ai\/code\/artifact\/(.*)$/, 'https://claude.ai/artifact/L$1?sk=1'), active: true })
         return { browserPageId: id }
       }
+      const page = args[args.indexOf('--page') + 1]
+      if (!open.some((t) => t.browserPageId === page)) throw new CliError('cli_failed', `Browser page ${page} was not found in this worktree`)
       return { switched: 1 }
     }
-  })
-  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
-  assert.deepEqual(s.cliCalls.slice(-2)[0].args.slice(-2), ['--split', 'right']) // first: beside the chat
-  s.cliCalls.length = 0
-  await s.worker.request('artifacts.open', { key: 'visual:c/x.html', mode: 'beside' })
-  assert.deepEqual(s.cliCalls.map((c) => c.args.slice(0, 4).join(' ')), [
-    'tab list --worktree path:C:/dev/app',
-    'tab switch --page p1',
-    'tab create --url file:///C:/x.html',
-    'tab switch --page p2'
-  ])
-  assert.ok(!s.cliCalls[2].args.includes('--split'))
+  }
+}
+const LIST = 'list path:C:/dev/app'
+const A = 'create https://claude.ai/code/artifact/a'
+const X = 'create file:///C:/x.html'
+const steps = (calls: { args: string[] }[]): string[] => calls.map((c) => c.args.slice(1, 4).filter((a) => !a.startsWith('--')).join(' '))
+
+test('the next item joins the pane of the item opened before as a tab: no split between items', async () => {
+  const tabs = fakeTabs([{ browserPageId: 'other', url: 'https://example.com/', active: true }]) // a page that is not ours is never an anchor
+  const s = await setup({ runCli: tabs.runCli })
+  const go = async (key: string): Promise<{ args: string[] }[]> => {
+    s.cliCalls.length = 0
+    await s.worker.request('artifacts.open', { key, mode: 'beside' })
+    await sleep(5) // the background list after a create
+    return s.cliCalls
+  }
+  let calls = await go('claude:a')
+  assert.deepEqual(steps(calls), [LIST, A, LIST])
+  assert.deepEqual(calls[1].args.slice(-3), ['--split', 'right', '--focus']) // first: beside the chat
+  calls = await go('visual:c/x.html')
+  assert.deepEqual(steps(calls).slice(0, 3), [LIST, 'switch p1', X])
+  assert.ok(!calls[2].args.includes('--split'))
   // the artifact pane was closed: the next one splits from the chat again
-  open.splice(1)
+  tabs.open.splice(1)
+  calls = await go('claude:a')
+  assert.deepEqual(steps(calls).slice(0, 3), [LIST, 'switch p1', A])
+  assert.deepEqual(calls[2].args.slice(-3), ['--split', 'right', '--focus'])
+  await s.worker.deactivate()
+})
+
+test('a second click goes back to the open tab: no new tab, also after the worker was restarted', async () => {
+  const tabs = fakeTabs()
+  const s = await setup({ runCli: tabs.runCli })
+  const go = async (on: typeof s, key: string, mode: 'beside' | 'tab' = 'beside'): Promise<string[]> => {
+    on.cliCalls.length = 0
+    assert.deepEqual(await on.worker.request('artifacts.open', { key, mode }), { ok: true, where: 'orca' })
+    await sleep(5)
+    return steps(on.cliCalls)
+  }
+  await go(s, 'claude:a') // p1
+  await go(s, 'visual:c/x.html') // p2
+  assert.deepEqual(await go(s, 'claude:a'), [LIST, 'switch p1'])
+
+  const again = await setup({ runCli: tabs.runCli, storage: { openTabs: s.host.data().storage.openTabs } })
+  assert.deepEqual(await go(again, 'claude:a'), [LIST, 'switch p1'])
+  await again.worker.deactivate()
+
+  assert.deepEqual(await go(s, 'claude:a', 'tab'), [A, LIST], "'tab' (Alt+Enter) always opens a new one") // p3
+  tabs.open[2].url = 'https://claude.ai/artifact/other' // the owner went on to another artifact in that tab
+  assert.deepEqual((await go(s, 'claude:a')).slice(0, 3), [LIST, 'switch p3', A])
+  await s.worker.deactivate()
+})
+
+test('a tab is not reused when it was closed, shows another page, or is older than the item', async () => {
+  const tabs = fakeTabs()
+  let fileAt = 0
+  const s = await setup({ runCli: tabs.runCli, fileChangedAt: () => fileAt })
+  s.fx.state.items[1].kind = 'visual'
+  s.fx.state.items[1].filePath = 'C:/x.html'
+  const go = async (key: string): Promise<string[]> => {
+    s.cliCalls.length = 0
+    await s.worker.request('artifacts.open', { key, mode: 'beside' })
+    await sleep(5)
+    return steps(s.cliCalls)
+  }
+  await go('claude:a') // p1
+  await go('visual:c/x.html') // p2
+  tabs.open[0].url = 'https://example.com/' // the owner browsed on in p1: that tab is left alone
+  assert.deepEqual(await go('claude:a'), [LIST, 'switch p1', A, LIST]) // p3
+  assert.ok(!s.cliCalls[2].args.includes('--split'))
+  tabs.open.splice(2, 1) // p3 closed, p2 still open: join p2's pane
+  assert.deepEqual(await go('claude:a'), [LIST, 'switch p3', 'switch p2', A, LIST]) // p4
+  fileAt = Date.now() + 1000 // the chart was rewritten after p2 was opened
+  assert.deepEqual(await go('visual:c/x.html'), [LIST, 'switch p4', X])
+  s.fx.state.items[0].updatedAt = Date.now() + 1000 // the artifact was published again
+  assert.ok((await go('claude:a')).includes(A))
+  await s.worker.deactivate()
+})
+
+test('a page that never finishes loading is not opened again elsewhere; a create that made no tab is', async () => {
+  const tabs = fakeTabs()
+  let makesTab = true
+  const external: string[] = []
+  const s = await setup({
+    external,
+    runCli: async (args) => {
+      if (args[1] !== 'create') return tabs.runCli(args)
+      if (makesTab) await tabs.runCli(args)
+      throw new CliError('cli_timeout', 'Orca CLI timed out after 15s')
+    }
+  })
+  const claude = { key: 'claude:a', mode: 'beside' as const }
+  assert.deepEqual(await s.worker.request('artifacts.open', claude), { ok: true, where: 'orca' })
+  await sleep(5)
   s.cliCalls.length = 0
-  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
-  assert.deepEqual(s.cliCalls[1].args.slice(-2), ['--split', 'right'])
+  assert.deepEqual(await s.worker.request('artifacts.open', claude), { ok: true, where: 'orca' })
+  assert.deepEqual(steps(s.cliCalls), [LIST, 'switch p1'], 'the tab found that way is remembered')
+  makesTab = false
+  assert.deepEqual(await s.worker.request('artifacts.open', { key: 'visual:c/x.html', mode: 'beside' }), { ok: true, where: 'external' })
+  assert.deepEqual(external, ['file:///C:/x.html'])
+  await s.worker.deactivate()
+})
+
+test('a switch that only timed out does not make an open tab forgotten', async () => {
+  const tabs = fakeTabs()
+  let timeouts = 0
+  const s = await setup({
+    runCli: async (args) => {
+      if (args[1] === 'switch' && timeouts-- > 0) throw new CliError('cli_timeout', 'Orca CLI timed out after 15s')
+      return tabs.runCli(args)
+    }
+  })
+  const go = async (): Promise<string[]> => {
+    s.cliCalls.length = 0
+    await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+    await sleep(5)
+    return steps(s.cliCalls)
+  }
+  await go() // p1
+  timeouts = 1
+  assert.deepEqual(await go(), [LIST, 'switch p1', 'switch p1'], 'tried once more, then shown')
+  assert.equal(tabs.open.length, 1)
   await s.worker.deactivate()
 })
 
@@ -895,7 +1015,7 @@ test('setOpenUrl: list shows openUrl with url kept; open uses it in an Orca tab;
   assert.equal(a.openUrl, W)
   assert.equal(a.url, 'https://claude.ai/code/artifact/a', 'the found address stays as url')
   assert.deepEqual(await worker.request('artifacts.open', { key: 'claude:a', mode: 'tab' }), { ok: true, where: 'orca' })
-  assert.deepEqual(cliCalls[0].args, ['tab', 'create', '--url', W, '--worktree', 'path:C:/dev/app'])
+  assert.deepEqual(cliCalls[0].args, ['tab', 'create', '--url', W, '--worktree', 'path:C:/dev/app', '--focus'])
   // refused: not http(s), credentials, spaces
   await assert.rejects(worker.request('artifacts.setOpenUrl', { key: 'claude:a', url: 'javascript:alert(1)' }), /http/)
   await assert.rejects(worker.request('artifacts.setOpenUrl', { key: 'claude:a', url: 'file:///C:/x.html' }), /http/)

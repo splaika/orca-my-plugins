@@ -85,7 +85,8 @@ export function mergeItems(
       key,
       kind: last.kind,
       url: '',
-      title: last.title,
+      // MCP updates may carry no title: keep the newest earlier one.
+      title: last.title || [...evs].reverse().find((e) => e.title)?.title || key.replace(/^claude:/, ''),
       firstSeenAt: evs[0]!.at,
       updatedAt: last.at,
       publishCount,

@@ -745,3 +745,152 @@ test('cache: malformed events are dropped on load (and counted) instead of throw
     cleanup(c)
   }
 })
+
+// ---- claude-artifacts MCP publishes ----
+
+const mcpUse = (id: string, tool: string, input: Record<string, unknown>, o = {}) =>
+  base('assistant', { message: { role: 'assistant', content: [{ type: 'tool_use', id, name: tool, input, caller: { type: 'direct' } }] } }, o)
+// Real shape: tool_result content and toolUseResult are both [{type:'text', text:'<JSON>'}].
+const mcpRes = (id: string, body: unknown, o: { at?: string; isError?: boolean } = {}) => {
+  const blocks = typeof body === 'string' ? body : [{ type: 'text', text: JSON.stringify(body) }]
+  return base(
+    'user',
+    {
+      message: { role: 'user', content: [{ tool_use_id: id, type: 'tool_result', content: blocks, ...(o.isError ? { is_error: true } : {}) }] },
+      toolUseResult: blocks
+    },
+    o
+  )
+}
+const mcpOut = (slug: string, extra: Record<string, unknown> = {}) => ({
+  slug: '00000000-0000-0000-0000-000000000001',
+  title: `R ${slug}`,
+  url: `https://claude.ai/artifact/${slug}`,
+  version: `v-${slug}`,
+  ...extra
+})
+
+test('MCP fixture transcript (real publish_files shapes) indexes create + update, ignores errors and get_artifact', async () => {
+  const BOT = 'C:\\work\\bot'
+  const c = mk(BOT)
+  try {
+    const fixture = fileURLToPath(new URL('../../test/fixtures/transcripts/mcp-publish.jsonl', import.meta.url))
+    fs.copyFileSync(fixture, path.join(c.dir, 'mcp-publish.jsonl'))
+    await c.ix.scan([BOT])
+    const q = c.ix.query([BOT])
+    assert.equal(q.items.length, 1)
+    const it = q.items[0]!
+    assert.equal(it.key, 'claude:92TtDTk7Jp9XM1qadxg1qo')
+    assert.equal(it.url, 'https://claude.ai/artifact/92TtDTk7Jp9XM1qadxg1qo')
+    assert.equal(it.title, '国内処理の確認表')
+    assert.equal(it.publishCount, 2)
+    assert.deepEqual(
+      it.versions.map((v) => [v.action, v.version]),
+      [
+        ['create', '1796970525-143c'],
+        ['update', '1796978000-0e66']
+      ]
+    )
+    assert.equal(it.firstSeenAt, Date.parse('2026-12-11T06:28:45.926Z'))
+  } finally {
+    cleanup(c)
+  }
+})
+
+test('MCP publish_version / publish_files / edit_version: create vs update, title chain, other tools ignored', async () => {
+  const c = mk()
+  try {
+    write(c, 's.jsonl', [
+      // create, input title wins over the result title
+      mcpUse('m1', 'mcp__claude-artifacts__publish_version', { title: 'Input title', content: '<!DOCTYPE html>' }, { at: '2026-01-02T10:00:00.000Z' }),
+      mcpRes('m1', mcpOut('Mcp1'), { at: '2026-01-02T10:00:01.000Z' }),
+      // update with no input title and no result title: keeps the earlier title
+      mcpUse('m2', 'mcp__claude-artifacts__edit_version', { slug: 'x', base_version: 'v-Mcp1', edits: [] }, { at: '2026-01-02T11:00:00.000Z' }),
+      mcpRes('m2', mcpOut('Mcp1', { title: undefined, version: 'v2' }), { at: '2026-01-02T11:00:01.000Z' }),
+      // create with no input title: title from the result
+      mcpUse('m3', 'mcp__claude-artifacts__publish_files', { files: [] }, { at: '2026-01-02T12:00:00.000Z' }),
+      mcpRes('m3', mcpOut('Mcp3'), { at: '2026-01-02T12:00:01.000Z' }),
+      // errors, non-JSON text, non-artifact urls, other tools and other servers are ignored
+      mcpUse('m4', 'mcp__claude-artifacts__publish_version', { title: 'Err' }),
+      mcpRes('m4', 'Error: conflict', { isError: true }),
+      mcpUse('m5', 'mcp__claude-artifacts__publish_version', { title: 'Text' }),
+      mcpRes('m5', 'Published https://claude.ai/artifact/NotJson'),
+      mcpUse('m6', 'mcp__claude-artifacts__publish_version', { title: 'Bad url' }),
+      mcpRes('m6', { url: 'https://example.com/artifact/Nope' }),
+      mcpUse('m7', 'mcp__claude-artifacts__get_artifact', { slug: 'x' }),
+      mcpRes('m7', mcpOut('Read1')),
+      mcpUse('m8', 'mcp__other-server__publish_version', { title: 'Other' }),
+      mcpRes('m8', mcpOut('Other1')),
+      mcpUse('m9', 'mcp__claude-artifacts__publish_version_extra', { title: 'Extra' }),
+      mcpRes('m9', mcpOut('Extra1'))
+    ])
+    await c.ix.scan([ROOT])
+    const items = c.ix.query([ROOT]).items
+    assert.deepEqual(
+      items.map((i) => i.key),
+      ['claude:Mcp3', 'claude:Mcp1']
+    )
+    const [m3, m1] = items as [(typeof items)[0], (typeof items)[0]]
+    assert.equal(m3.title, 'R Mcp3')
+    assert.equal(m3.versions[0]!.action, 'create')
+    assert.equal(m1.title, 'Input title')
+    assert.equal(m1.publishCount, 2)
+    assert.deepEqual(
+      m1.versions.map((v) => [v.action, v.version]),
+      [
+        ['create', 'v-Mcp1'],
+        ['update', 'v2']
+      ]
+    )
+  } finally {
+    cleanup(c)
+  }
+})
+
+test('MCP update with an input title renames; Artifact and MCP publishes of the same url merge', async () => {
+  const c = mk()
+  try {
+    write(c, 's.jsonl', [
+      toolUse('a1', { description: 'Built-in' }, { at: '2026-01-02T10:00:00.000Z' }),
+      result('a1', pub('Same1'), { at: '2026-01-02T10:00:01.000Z' }),
+      mcpUse('m1', 'mcp__claude-artifacts__publish_files', { slug: 'x', title: 'Renamed' }, { at: '2026-01-02T11:00:00.000Z' }),
+      mcpRes('m1', mcpOut('Same1', { title: 'Server title' }), { at: '2026-01-02T11:00:01.000Z' })
+    ])
+    await c.ix.scan([ROOT])
+    const items = c.ix.query([ROOT]).items
+    assert.equal(items.length, 1)
+    assert.equal(items[0]!.title, 'Renamed')
+    assert.equal(items[0]!.description, 'Built-in')
+    assert.deepEqual(
+      items[0]!.versions.map((v) => v.action),
+      ['create', 'update']
+    )
+  } finally {
+    cleanup(c)
+  }
+})
+
+test('MCP publish pending across incremental reads; a version-1 cache is rescanned', async () => {
+  const c = mk()
+  try {
+    write(c, 's.jsonl', [mcpUse('m1', 'mcp__claude-artifacts__publish_version', { title: 'Later' })])
+    await c.ix.scan([ROOT])
+    assert.equal(c.ix.query([ROOT]).items.length, 0)
+    append(c, 's.jsonl', [mcpRes('m1', mcpOut('Inc1'))])
+    await c.ix.scan([ROOT])
+    assert.equal(c.ix.query([ROOT]).items[0]?.key, 'claude:Inc1')
+
+    // A cache written before MCP support (version 1) skipped those lines: it must be dropped and rebuilt.
+    const j = JSON.parse(fs.readFileSync(c.cache, 'utf8'))
+    for (const f of Object.values(j.files) as Array<{ events: unknown[] }>) f.events = []
+    j.version = 1
+    fs.writeFileSync(c.cache, JSON.stringify(j))
+    const ix2 = new Indexer({ cacheFile: c.cache, projectsDirs: [c.projects], log: (m) => c.logs.push(m) })
+    await ix2.load()
+    assert.equal(ix2.query([ROOT]).items.length, 0)
+    assert.equal((await ix2.scan([ROOT])).filesRead, 1)
+    assert.equal(ix2.query([ROOT]).items[0]?.key, 'claude:Inc1')
+  } finally {
+    cleanup(c)
+  }
+})

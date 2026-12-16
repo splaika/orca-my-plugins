@@ -9,8 +9,11 @@ declare module 'orca' {
     'artifacts.list': { input: { scope: Scope }; output: ListResponse }
     /** Starts a scan now (`full` drops the cache first). `started` is false when one is running (no `reason`) or it cannot start (`reason`). */
     'artifacts.refresh': { input: { full?: boolean }; output: { started: boolean; reason?: string } }
-    /** Opens the item in a new tab of Orca's embedded browser, in the focused worktree. */
-    'artifacts.open': { input: { key: string; mode?: OpenMode }; output: OpenResult }
+    /**
+     * Shows the item in Orca's embedded browser, in the focused worktree: 'beside' goes back to the item's
+     * tab when it is still open, 'tab' always opens a new one. `clickedAt` (Date.now()) is for the log only.
+     */
+    'artifacts.open': { input: { key: string; mode?: OpenMode; clickedAt?: number }; output: OpenResult }
     /** Pins or unpins an item; answers the full pin list. */
     'artifacts.pin': { input: { key: string; pinned: boolean }; output: { pins: string[] } }
     /** Removes an item from the list (`hidden` true) or brings it back; answers the full hidden list. Nothing is deleted. */
