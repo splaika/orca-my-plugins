@@ -69,8 +69,15 @@ const WEB_URL = /^https?:\/\/[^/\s]/
 /**
  * Args for `orca tab create`; throws CliError('invalid_args') on a URL or path we will not pass.
  * `web`: the URL is the owner's own open-address, so any http(s) URL is allowed.
+ * `focus`: show the tab at once, which saves a second CLI run (`tab switch --focus`).
  */
-export function tabCreateArgs(url: string, worktreePath: string, split?: 'right' | 'left' | 'down' | 'up', web = false): string[] {
+export function tabCreateArgs(
+  url: string,
+  worktreePath: string,
+  split?: 'right' | 'left' | 'down' | 'up',
+  web = false,
+  focus = false
+): string[] {
   if (typeof url !== 'string' || !(SAFE_URL.test(url) || (web && WEB_URL.test(url))) || /[\s\u0000-\u001f]/.test(url)) {
     throw new CliError('invalid_args', 'Refusing to open a URL that is not https://claude.ai/... or file:///...')
   }
@@ -80,8 +87,11 @@ export function tabCreateArgs(url: string, worktreePath: string, split?: 'right'
   if (split !== undefined && !['right', 'left', 'down', 'up'].includes(split)) {
     throw new CliError('invalid_args', 'Invalid split direction')
   }
-  const args = ['tab', 'create', '--url', url, '--worktree', `path:${worktreePath}`]
-  return split ? [...args, '--split', split] : args
+  return [
+    'tab', 'create', '--url', url, '--worktree', `path:${worktreePath}`,
+    ...(split ? ['--split', split] : []),
+    ...(focus ? ['--focus'] : [])
+  ]
 }
 
 /** Args for `orca tab list` in one worktree. */
