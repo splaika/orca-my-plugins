@@ -1,5 +1,5 @@
 import { test, assert } from 'orca/testing'
-import { MAX_OPEN_TABS, addTab, asOpenTabs, latestTab, learnLanded, reusableTab, stillShows, type OpenTab } from './tabs.ts'
+import { MAX_OPEN_TABS, addTab, asOpenTabs, latestTab, learnLanded, newTabOf, reusableTab, stillShows, type OpenTab } from './tabs.ts'
 
 const tab = (page: string, over: Partial<OpenTab> = {}): OpenTab => ({ page, target: 'C:/dev/app', url: 'https://claude.ai/code/artifact/a', at: 100, ...over })
 
@@ -21,24 +21,32 @@ test('latestTab and reusableTab look only in the same workspace folder, whatever
   assert.equal(reusableTab(list, 'E:/none', 'https://claude.ai/code/artifact/a', 0), undefined)
 })
 
-test('stillShows: the same artifact under the address claude.ai sends it on to; other pages must match exactly', () => {
+test('stillShows: an artifact under its own or its redirected id; a file without case or #; other pages exactly', () => {
   const t = tab('p1')
   assert.ok(stillShows('https://claude.ai/artifact/a?x=1#top', t))
-  assert.ok(stillShows('https://claude.ai/artifact/NwN1XL?sk=1', t), 'sent on, id not seen before')
-  assert.ok(stillShows('https://claude.ai/artifact/NwN1XL', { ...t, landed: 'NwN1XL' }))
+  assert.ok(stillShows('https://claude.ai/artifact/NwN1XL?sk=1', { ...t, landed: 'NwN1XL' }))
   assert.ok(!stillShows('https://claude.ai/artifact/other', { ...t, landed: 'NwN1XL' }))
+  assert.ok(!stillShows('https://claude.ai/artifact/NwN1XL', t), 'an id not seen at opening may be another artifact')
   assert.ok(!stillShows('https://claude.ai/login?returnTo=%2Fartifact%2Fa', t))
   assert.ok(stillShows('file:///C:/x.html#s2', tab('p2', { url: 'file:///c:/x.html' })))
-  assert.ok(!stillShows('https://a.example/other', tab('p3', { url: 'https://a.example/' })))
+  assert.ok(!stillShows('https://a.example/#/settings', tab('p3', { url: 'https://a.example/#/report/1' })))
 })
 
-test('learnLanded keeps only the id, once, and only for a tab that is still on an artifact', () => {
-  const list = [tab('p1'), tab('p2'), tab('p3', { url: 'file:///C:/x.html' })]
-  const next = learnLanded(list, [
-    { browserPageId: 'p1', url: 'https://claude.ai/artifact/NwN1XL?sk=secret' },
-    { browserPageId: 'p2', url: 'https://claude.ai/code/artifact/a' },
-    { browserPageId: 'p3', url: 'https://claude.ai/artifact/zzz' }
-  ])
-  assert.deepEqual(next.map((t) => t.landed), ['NwN1XL', undefined, undefined])
-  assert.equal(learnLanded(next, [{ browserPageId: 'p1', url: 'https://claude.ai/artifact/other' }]), next)
+test('learnLanded keeps only the redirected id of that page', () => {
+  const list = [tab('p1'), tab('p2')]
+  assert.deepEqual(learnLanded(list, 'p1', 'https://claude.ai/artifact/NwN1XL?sk=secret').map((t) => t.landed), ['NwN1XL', undefined])
+  assert.equal(learnLanded(list, 'p1', 'https://claude.ai/code/artifact/a'), list)
+  assert.equal(learnLanded(list, 'p9', 'https://claude.ai/artifact/NwN1XL'), list)
+  assert.equal(learnLanded(list, 'p1', 'https://claude.ai/login'), list)
+})
+
+test('newTabOf finds only a tab not known before, at the address or (when active) at a redirected one', () => {
+  const url = 'https://claude.ai/code/artifact/a'
+  const old = tab('p1')
+  const at = (browserPageId: string, u: string, active = false) => ({ browserPageId, url: u, active })
+  assert.equal(newTabOf(url, [at('p1', url), at('p2', url)], [old]), 'p2')
+  assert.equal(newTabOf(url, [at('p1', url, true)], [old]), undefined)
+  assert.equal(newTabOf(url, [at('p3', 'https://claude.ai/artifact/NwN', true)], [old]), 'p3')
+  assert.equal(newTabOf(url, [at('p3', 'https://claude.ai/artifact/NwN')], [old]), undefined)
+  assert.equal(newTabOf('file:///C:/x.html', [at('p3', 'https://claude.ai/artifact/NwN', true)], []), undefined)
 })

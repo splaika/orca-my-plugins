@@ -196,10 +196,10 @@
     var key = item.key
     if (vm.renamingKey === key) return buildEdit(item, vm, actions)
     var selected = vm.selectedKey === key
-    var wrap = el('div', 'av-list-item' + (selected ? ' is-sel' : '') + (item.missing ? ' is-missing' : '') + (vm.showHidden ? ' is-hiddenrow' : '') + (vm.openingKey === key ? ' is-opening' : ''))
+    var wrap = el('div', 'av-list-item' + (selected ? ' is-sel' : '') + (item.missing ? ' is-missing' : '') + (vm.showHidden ? ' is-hiddenrow' : '') + (vm.opening && vm.opening.has(key) ? ' is-opening' : ''))
     wrap.setAttribute('data-key', key)
     wrap.setAttribute('role', 'listitem')
-    if (vm.openingKey === key) wrap.setAttribute('aria-busy', 'true')
+    if (vm.opening && vm.opening.has(key)) wrap.setAttribute('aria-busy', 'true')
 
     var row = el('button', 'av-list-row')
     row.type = 'button'
