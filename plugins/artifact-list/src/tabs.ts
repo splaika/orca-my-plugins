@@ -3,7 +3,8 @@
 
 /**
  * `at`: when the tab was opened (epoch ms). `target`: the workspace folder it was opened in.
- * `landed`: claude.ai sends an artifact's address on to another one with a different id; that id, once seen.
+ * `landed`: claude.ai sends an artifact's address on to another one with a different id; that id, seen right
+ * after the tab opened (later the owner may have gone on to another artifact in it).
  */
 export type OpenTab = { page: string; target: string; url: string; at: number; landed?: string }
 
@@ -45,18 +46,25 @@ const CLAUDE_SLUG = /^https:\/\/claude\.ai\/(?:code\/)?artifact\/([^/?#]+)/
 
 const slugOf = (url: string): string | undefined => CLAUDE_SLUG.exec(url)?.[1]
 
-/** Tabs with the id claude.ai sent them on to filled in, from where they are now; the same array when nothing is new. */
-export function learnLanded(tabs: OpenTab[], now: { browserPageId: string; url: string }[]): OpenTab[] {
-  let changed = false
-  const next = tabs.map((t) => {
-    const from = slugOf(t.url)
-    if (!from || t.landed) return t
-    const to = slugOf(now.find((n) => n.browserPageId === t.page)?.url ?? '')
-    if (!to || to === from) return t
-    changed = true
-    return { ...t, landed: to }
-  })
-  return changed ? next : tabs
+/** The tabs with `page`'s redirected id filled in from where it is right after it opened; the same array when there is none. */
+export function learnLanded(tabs: OpenTab[], page: string, url: string): OpenTab[] {
+  const tab = tabs.find((t) => t.page === page)
+  const from = tab && slugOf(tab.url)
+  const to = slugOf(url)
+  if (!tab || !from || !to || to === from) return tabs
+  return tabs.map((t) => (t === tab ? { ...t, landed: to } : t))
+}
+
+/**
+ * The tab that was just opened for `url`, found in a tab list: one we do not know yet, at that address, or
+ * the active one when claude.ai already sent it on to another id.
+ */
+export function newTabOf(url: string, now: { browserPageId: string; url: string; active?: unknown }[], known: OpenTab[]): string | undefined {
+  const fresh = now.filter((n) => !known.some((k) => k.page === n.browserPageId))
+  const at = { page: '', target: '', url, at: 0 }
+  const found =
+    fresh.filter((n) => stillShows(n.url, at)).pop() ?? (slugOf(url) ? fresh.find((n) => n.active === true && slugOf(n.url)) : undefined)
+  return found?.browserPageId
 }
 
 /** Whether a tab now at `current` still shows what it was opened for. */
@@ -64,8 +72,9 @@ export function stillShows(current: string, tab: OpenTab): boolean {
   const from = slugOf(tab.url)
   if (from) {
     const to = slugOf(current)
-    return !!to && (to === from || !tab.landed || to === tab.landed)
+    return to === from || (!!to && to === tab.landed)
   }
-  const bare = (u: string): string => u.replace(/#.*$/, '').replace(/\/$/, '').toLowerCase()
+  if (!tab.url.startsWith('file:')) return current === tab.url
+  const bare = (u: string): string => u.replace(/#.*$/, '').toLowerCase()
   return bare(current) === bare(tab.url)
 }
