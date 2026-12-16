@@ -27,6 +27,8 @@
     renameFresh: false,
     // the item whose "ファイルも削除" confirmation is open
     confirmDeleteKey: null,
+    // the item whose tab is being opened right now
+    openingKey: null,
     data: null,
     loading: true,
     requestError: '',
@@ -65,10 +67,15 @@
 
   // ---- toast ----
   var toastTimer
-  /** action: optional { label, run } shown as a button (e.g. 元に戻す); the toast then stays longer. */
-  function toast(text, action) {
+  /**
+   * action: optional { label, run } shown as a button (e.g. 元に戻す); the toast then stays longer.
+   * busy: shows a spinner and stays until the next toast or `hideToast`.
+   */
+  function toast(text, action, busy) {
     var t = $('av-toast')
     t.textContent = ''
+    t.classList.toggle('is-busy', !!busy)
+    if (busy) t.appendChild(AV.icon('refresh', 'sm'))
     t.appendChild(el('span', null, text))
     if (action) {
       var b = el('button', 'av-btn av-toast-act', action.label)
@@ -81,8 +88,9 @@
     }
     t.hidden = false
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(function () { t.hidden = true }, action ? 7000 : 3500)
+    if (!busy) toastTimer = setTimeout(hideToast, action ? 7000 : 3500)
   }
+  function hideToast() { $('av-toast').hidden = true }
 
   // ---- data ----
   var reqSeq = 0
@@ -335,16 +343,41 @@
     else copyText(it.filePath || it.url, 'ファイルの場所')
   }
 
-  /** The worker opens the first item beside the current pane and later ones as tabs in that same pane. */
+  /** Marks the row being opened (null = none) without drawing the list again. */
+  function markOpening(key) {
+    state.openingKey = key
+    document.querySelectorAll('.av-list-item').forEach(function (n) {
+      var on = key !== null && n.getAttribute('data-key') === key
+      n.classList.toggle('is-opening', on)
+      if (on) n.setAttribute('aria-busy', 'true')
+      else n.removeAttribute('aria-busy')
+    })
+  }
+
+  var openSeq = 0
+  /**
+   * The worker opens the first item beside the current pane and later ones as tabs in that same pane.
+   * It runs the Orca CLI, which takes seconds, so the row and a toast say so from the click on.
+   */
   function open(key, mode) {
     if (!hasPlugin()) return
     var it = itemByKey(key)
     if (it && it.missing && !it.openUrl) return toast('このファイルは消えています（チャットの作業フォルダが片付けられました）')
-    var input = { key: key, mode: mode === 'tab' ? 'tab' : 'beside' }
-    api.plugin.request('artifacts.open', input).then(function (r) {
-      if (!r || !r.ok) toast((r && r.reason) || '開けませんでした')
-      else if (r.where === 'external') toast('Orca の中で開けなかったので、いつものブラウザで開きました')
-    }).catch(function (err) { toast('開けませんでした: ' + errMsg(err, '原因不明')) })
+    if (state.openingKey === key) return // a second click while it opens would make a second tab
+    var seq = ++openSeq
+    var input = { key: key, mode: mode === 'tab' ? 'tab' : 'beside', clickedAt: Date.now() }
+    markOpening(key)
+    toast('開いています… ' + ((it && it.title) || ''), null, true)
+    // `text` null = opened. A later click owns the row mark and the toast.
+    var done = function (text) {
+      if (seq === openSeq) markOpening(null)
+      if (text) toast(text)
+      else if (seq === openSeq && $('av-toast').classList.contains('is-busy')) hideToast()
+    }
+    api.plugin.request('artifacts.open', input, { timeoutMs: 90000 }).then(function (r) {
+      if (!r || !r.ok) done((r && r.reason) || '開けませんでした')
+      else done(r.where === 'external' ? 'Orca の中で開けなかったので、いつものブラウザで開きました' : null)
+    }).catch(function (err) { done('開けませんでした: ' + errMsg(err, '原因不明')) })
   }
 
   var canOpenExternal = !!(api && api.shell && typeof api.shell.openExternal === 'function')
@@ -1138,6 +1171,7 @@
       scope: state.scope,
       now: Date.now(),
       selectedKey: state.selectedKey,
+      openingKey: state.openingKey,
       query: state.q,
       kind: state.kind,
       groupBy: state.groupBy,
