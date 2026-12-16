@@ -41,12 +41,15 @@ try {
   $xd = @($cfg.exclude.dirs)
   $xf = @($cfg.exclude.files)
   foreach ($p in $cfg.plugins) {
-    $src = [Environment]::ExpandEnvironmentVariables($p.devFolder)
     $dst = Join-Path $repo "plugins\$($p.name)"
+    # No devFolder: plugins/<name> is itself the source, changed through pull requests. Nothing to copy.
+    $src = if ($p.devFolder) { [Environment]::ExpandEnvironmentVariables($p.devFolder) } else { $dst }
     if (-not (Test-Path -LiteralPath (Join-Path $src 'orca-plugin.json'))) { Quit 2 "error: $($p.name): no orca-plugin.json in $src" }
-    # /MIR keeps plugins/<name> an exact copy of the dev folder minus the excludes (git keeps history).
-    & robocopy $src $dst /MIR /XD @xd /XF @xf /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { Quit 2 "error: $($p.name): robocopy failed ($LASTEXITCODE)" }
+    if ($p.devFolder) {
+      # /MIR keeps plugins/<name> an exact copy of the dev folder minus the excludes (git keeps history).
+      & robocopy $src $dst /MIR /XD @xd /XF @xf /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+      if ($LASTEXITCODE -ge 8) { Quit 2 "error: $($p.name): robocopy failed ($LASTEXITCODE)" }
+    }
     # Redactions from plugins.json (literal text), so the public copy never carries them.
     foreach ($r in $redact) {
       $glob = $r.files

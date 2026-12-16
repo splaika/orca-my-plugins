@@ -9,6 +9,7 @@
 | プラグイン | 何をするか | 入れる1行 |
 |---|---|---|
 | あなた待ち (`owner-actions`) | 全 Bot の「あなた待ち」を、どの Bot のどの会話から来たか付きで一覧にする | `orca plugin install splaika/orca-my-plugins@owner-actions` |
+| 参謀ボード (`sanbo-board`) | 参謀ボード（claude.ai のアーティファクト）の未完了タスクを、期限切れ・今日・今週の順に右サイドバーへ出す。見るだけ（その PC の Claude Code にサインインしていて、ボードを開ける人だけ） | `orca plugin install splaika/orca-my-plugins@sanbo-board` |
 | アーティファクト一覧 (`artifact-list`) | Claude が作ったアーティファクトとチャットの図を新しい順に並べ、押すと開く | `orca plugin install splaika/orca-my-plugins@artifact-list` |
 | 判定の受付箱 (`verdict-inbox`) | URL を貼って Enter で受け付け、Curator が5分ごとに判定する | `orca plugin install splaika/orca-my-plugins@verdict-inbox` |
 | 水族館 (`aquarium`) | 右サイドバーにドット絵の水族館を出す（ネットにもファイルにもつながない） | `orca plugin install splaika/orca-my-plugins@aquarium` |
@@ -26,6 +27,6 @@
 
 ## 仕組み（この PC 側）
 
-- `plugins.json`: どのプラグインをどの開発フォルダから写すかの対応表と、写さないもの（`node_modules`・`.orca`・`.git`・データファイルなど）。
+- `plugins.json`: どのプラグインをどの開発フォルダから写すかの対応表と、写さないもの（`node_modules`・`.orca`・`.git`・データファイルなど）。`devFolder` を書かないプラグイン（`sanbo-board`）は、このリポジトリの `plugins/<name>` が元で、プルリクエストで直す。
 - `scripts/sync.ps1`: 開発フォルダ → `plugins/<name>` に写し、`orca plugin validate` を通し、公開前チェック（`scripts/scan.ps1`）を通ったときだけ `sync: <日時>` でコミットし、main と各プラグインのブランチを push する（強制 push はしない）。変化がなければ何もせず終わる。ログは `%LOCALAPPDATA%\orca-my-plugins-sync.log`。
 - `scripts/scan.ps1`: トークン・API キー・メールアドレス・個人名・個人のパス・Vault のパス・データファイルを探す。見つかったら push しない。

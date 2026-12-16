@@ -1,0 +1,45 @@
+{
+  "manifestVersion": 2,
+  "id": "sanbo-board",
+  "name": "参謀ボード",
+  "version": "0.1.0",
+  "description": "参謀ボード（claude.ai のアーティファクト）の未完了タスクを、期限切れ・今日・今週の順に右サイドバーへ出す。見るだけで、ボードは書き換えない。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "sanbo-board",
+        "title": "参謀ボード",
+        "icon": "flag",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "boardUrl",
+        "title": "ボードの URL",
+        "description": "参謀ボードを開いたときの claude.ai のアドレス。空なら、この PC の設定ファイル（sanbo-board の config.json）を使う。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "claudePath",
+        "title": "Claude Code の場所（空でよい）",
+        "description": "claude.exe が自動で見つからないときだけ、その場所を入れる。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
