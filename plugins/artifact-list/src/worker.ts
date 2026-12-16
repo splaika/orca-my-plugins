@@ -6,9 +6,10 @@ import { resolveScope } from './scope.ts'
 import { applyOpenUrls, applyTitles, asKeys, asOpenUrls, asTitles, cleanOpenUrl, setHidden, setOpenUrl, setTitle } from './marks.ts'
 import { assertPlainFile, defaultTrasher, deletableFile, type Trasher } from './trash.ts'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { CliError, createCliRunner, defaultFinderEnv, extractPageId, resolveCli, tabCreateArgs, tabFocusArgs, tabListArgs } from './cli.ts'
+import { addTab, asOpenTabs, latestTab, learnLanded, reusableTab, stillShows, type OpenTab } from './tabs.ts'
 import { createThumbManager, type CaptureIo, type ProcDeps, type ThumbManager } from './thumbs.ts'
 import { cacheFilePath, defaultPathsEnv, findBrowser, projectsDirsReport, thumbsDir, type PathsEnv, type ProjectsDirsReport } from './paths.ts'
 
@@ -43,6 +44,8 @@ export type WorkerDeps = {
   thumbsDir?: string
   /** Test seam for "is the visual's file still there". */
   fileExists?(p: string): boolean
+  /** Test seam for when the visual's file last changed (epoch ms; null = unknown). */
+  fileChangedAt?(p: string): number | null
   /** Overrides Orca's chat scratch folder (tests). */
   chatScratchDir?: string
   /** Opens a URL in the default browser (used when Orca has no place to show the tab). */
@@ -69,6 +72,8 @@ const DEFAULTS = {
   debounceMs: 3000,
   loadWaitMs: 5000,
   openTimeoutMs: 15_000,
+  /** `tab create` answers only once the page has loaded (claude.ai: 9 s or more); giving up early would open it twice. */
+  createTimeoutMs: 25_000,
   rootsTtlMs: 30 * 60_000,
   workspacesTtlMs: 30_000
 }
@@ -97,10 +102,14 @@ export function createWorker(deps: WorkerDeps): {
   let workspacesCache: { at: number; rows: KnownWorkspace[] } | null = null
   /** When scope "all" was last asked for; while recent, scans cover every project folder. */
   let allWantedAt = 0
-  /** The browser tab this plugin opened last: later items join its pane instead of splitting again. */
-  let lastPageId: string | null = null
-  // the owner's own open-addresses opened so far, so their tabs count as artifact tabs too
-  const openedWebUrls = new Set<string>()
+  /**
+   * Browser tabs this plugin opened, oldest first (null = not read from storage yet). A second click on
+   * an item goes back to its tab, and later items join the pane of the last one. Kept in storage because
+   * Orca stops an idle worker after a few minutes.
+   */
+  let openTabs: OpenTab[] | null = null
+  /** Set when this Orca's `tab create` has no --focus: the tab is then shown with `tab switch`. */
+  let createCannotFocus = false
   /** Chat visuals no transcript points to; refreshed after each full ("all") scan. */
   let orphans: Item[] = []
   let orphansDone = false
@@ -461,34 +470,122 @@ export function createWorker(deps: WorkerDeps): {
     }
   }
 
-  /**
-   * An open tab showing an artifact or chat visual in `target`, to open the next item beside it as a
-   * tab: the one opened last when it is still there, else the active one, else the last listed.
-   */
-  async function artifactTab(target: string): Promise<string | null> {
-    let tabs: { browserPageId?: unknown; url?: unknown; active?: unknown }[] = []
+  async function loadOpenTabs(): Promise<OpenTab[]> {
+    if (openTabs) return openTabs
+    let stored: OpenTab[] = []
+    try {
+      stored = asOpenTabs(await orca.storage.get('openTabs'))
+    } catch (e) {
+      orca.log(`openTabs read failed: ${errMsg(e)}`)
+    }
+    openTabs ??= stored
+    return openTabs
+  }
+
+  /** Saved in the background: losing it only costs a new tab on the next click. */
+  function saveOpenTabs(next: OpenTab[]): void {
+    openTabs = next
+    orca.storage.set('openTabs', next).catch((e) => orca.log(`openTabs write failed: ${errMsg(e)}`))
+  }
+
+  const forgetTab = (page: string): void => saveOpenTabs((openTabs ?? []).filter((t) => t.page !== page))
+
+  type BrowserTab = { browserPageId: string; url: string; active?: unknown }
+  /** The browser tabs open in `target`, or null when the CLI could not say. */
+  async function listTabs(target: string): Promise<BrowserTab[] | null> {
     try {
       const r = (await deps.runCli(tabListArgs(target), cfg.openTimeoutMs, settings.cliPath)) as { tabs?: unknown } | null
-      if (Array.isArray(r?.tabs)) tabs = r.tabs as typeof tabs
+      if (!Array.isArray(r?.tabs)) return null
+      return (r.tabs as Partial<BrowserTab>[]).filter(
+        (t): t is BrowserTab => typeof t.browserPageId === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(t.browserPageId) && typeof t.url === 'string'
+      )
     } catch (e) {
       orca.log(`open: tab list failed: ${errMsg(e)}`)
       return null
     }
-    const ours = tabs.filter(
-      (t) => typeof t.browserPageId === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(t.browserPageId) && typeof t.url === 'string' && (OPEN_URL.test(t.url) || openedWebUrls.has(t.url))
+  }
+
+  async function focusTab(page: string, target: string): Promise<boolean> {
+    try {
+      await deps.runCli(tabFocusArgs(page, target), cfg.openTimeoutMs, settings.cliPath)
+      return true
+    } catch (e) {
+      orca.log(`open: could not focus tab ${page}: ${errMsg(e)}`)
+      return false
+    }
+  }
+
+  /**
+   * 'beside': puts the artifact pane in front, so the next `tab create` lands in it. Each CLI run takes
+   * 1.5 s or more on Windows, so the tab we remember is tried right away, with the tab list fetched at
+   * the same time in case that tab is gone.
+   * `shown`: the item's own tab was still open and is now in front. `joined`: an artifact pane is in front.
+   */
+  async function toArtifactPane(target: string, url: string, changedAt: number): Promise<'shown' | 'joined' | 'none'> {
+    const known = await loadOpenTabs()
+    const own = reusableTab(known, target, url, changedAt)
+    const last = own ?? latestTab(known, target)
+    const listing = listTabs(target).then((tabs) => {
+      const learned = tabs && openTabs ? learnLanded(openTabs, tabs) : openTabs
+      if (learned && learned !== openTabs) saveOpenTabs(learned)
+      return tabs
+    })
+    if (last) {
+      if (await focusTab(last.page, target)) {
+        if (!own) return 'joined'
+        const now = (await listing)?.find((t) => t.browserPageId === own.page)
+        if (!now || stillShows(now.url, own)) return 'shown'
+        forgetTab(own.page) // the owner went to another page in that tab: leave it, open a new one beside it
+        return 'joined'
+      }
+      forgetTab(last.page)
+    }
+    // Any other open tab showing an artifact or chat visual: the active one, else the last listed.
+    const ours = ((await listing) ?? []).filter(
+      (t) => t.browserPageId !== last?.page && (OPEN_URL.test(t.url) || known.some((k) => k.page === t.browserPageId))
     )
-    const pick = ours.find((t) => t.browserPageId === lastPageId) ?? ours.find((t) => t.active === true) ?? ours[ours.length - 1]
-    return pick ? (pick.browserPageId as string) : null
+    const anchor = ours.find((t) => t.active === true) ?? ours[ours.length - 1]
+    return anchor && (await focusTab(anchor.browserPageId, target)) ? 'joined' : 'none'
+  }
+
+  /** Opens the URL in a new tab and shows it; the page id, or null when Orca did not report one. */
+  async function createTab(url: string, target: string, split: 'right' | undefined, web: boolean): Promise<string | null> {
+    const create = (focus: boolean) => deps.runCli(tabCreateArgs(url, target, split, web, focus), cfg.createTimeoutMs, settings.cliPath)
+    let created: unknown
+    try {
+      created = await create(!createCannotFocus)
+    } catch (e) {
+      if (createCannotFocus || !/unknown flag/i.test(errMsg(e))) throw e
+      createCannotFocus = true
+      created = await create(false)
+    }
+    const pageId = extractPageId(created)
+    if (!pageId) orca.log(`open: tab create returned no page id (output: ${snippet(created)})`)
+    // The tab is already open, so a failed focus is logged, not reported as a failed open.
+    else if (createCannotFocus) await focusTab(pageId, target)
+    return pageId
+  }
+
+  /** When the visual's file last changed on disk; a tab opened before that shows the old page. */
+  function fileChangedAt(p: string): number | null {
+    if (deps.fileChangedAt) return deps.fileChangedAt(p)
+    try {
+      return statSync(p).mtimeMs
+    } catch {
+      return null
+    }
   }
 
   /**
    * Opens the item in Orca's browser: in the focused workspace when there is one, else in the folder
    * of the Bot / workspace that made it (Bot folders are Orca folder workspaces, so this works on the
    * Bot screen too). When Orca refuses both, the default browser opens it instead.
+   * `clickedAt` (panel clock, same machine) is only for the timing line in the log.
    */
-  async function open(key: string, mode: OpenMode = 'tab'): Promise<OpenResult> {
+  async function open(key: string, mode: OpenMode = 'tab', clickedAt?: number): Promise<OpenResult> {
     if (typeof key !== 'string' || !key) throw invalid('key is required')
     if (mode !== 'tab' && mode !== 'beside') throw invalid('mode must be "tab" or "beside"')
+    const t0 = Date.now()
     let item: Item | null
     try {
       item = await findItem(key)
@@ -509,9 +606,13 @@ export function createWorker(deps: WorkerDeps): {
     if (typeof url !== 'string' || !(web ? cleanOpenUrl(url) === url : OPEN_URL.test(url))) {
       return { ok: false, reason: 'https://claude.ai/... か file:///... 以外は開きません' }
     }
-    if (web) openedWebUrls.add(url)
-    if (!web && item.kind === 'visual' && !(deps.fileExists ?? existsSync)(item.filePath ?? fileURLToPath(item.url))) {
-      return { ok: false, reason: 'ファイルが消えています（チャットの作業フォルダが片付けられました）' }
+    let changedAt = item.updatedAt
+    if (!web && item.kind === 'visual') {
+      const file = item.filePath ?? fileURLToPath(item.url)
+      if (!(deps.fileExists ?? existsSync)(file)) {
+        return { ok: false, reason: 'ファイルが消えています（チャットの作業フォルダが片付けられました）' }
+      }
+      changedAt = Math.max(changedAt, fileChangedAt(file) ?? 0)
     }
     const targets: string[] = []
     const sc = await scopeContext('repo')
@@ -519,36 +620,22 @@ export function createWorker(deps: WorkerDeps): {
     const own = item.orphan ? null : sources!.resolve(item.lastCwd, await knownWorkspaces()).openPath
     if (own && !targets.some((t) => rootKey(t) === rootKey(own))) targets.push(own)
     let lastError = 'Orca の中に開く場所がありません'
+    const tReady = Date.now()
     for (const target of targets) {
       try {
         // 'beside': the first item opens in a split beside the current pane (the Bot chat); later ones
         // join that pane as tabs, so items never split against each other. 'tab': the pane in front.
-        let joined = false
-        const anchor = mode === 'beside' ? await artifactTab(target) : null
-        if (anchor) {
-          try {
-            await deps.runCli(tabFocusArgs(anchor, target), cfg.openTimeoutMs, settings.cliPath)
-            joined = true
-          } catch (e) {
-            orca.log(`open: could not focus the artifact pane (${anchor}): ${errMsg(e)}`)
+        const pane = mode === 'beside' ? await toArtifactPane(target, url, changedAt) : 'none'
+        const tPane = Date.now()
+        if (pane !== 'shown') {
+          const pageId = await createTab(url, target, mode === 'beside' && pane === 'none' ? 'right' : undefined, web)
+          if (pageId) {
+            saveOpenTabs(addTab(await loadOpenTabs(), { page: pageId, target, url, at: t0 }))
+            if (!web && item.kind === 'claude' && thumbs) thumbs.captureOpened(pageId, { ...item })
           }
         }
-        const split = mode === 'beside' && !joined ? 'right' : undefined
-        const created = await deps.runCli(tabCreateArgs(url, target, split, web), cfg.openTimeoutMs, settings.cliPath)
-        const pageId = extractPageId(created)
-        if (pageId) {
-          lastPageId = pageId
-          // `tab create` opens the tab without showing it; bring it to the front. The tab is already
-          // open, so a failed focus is logged, not reported as a failed open.
-          try {
-            await deps.runCli(tabFocusArgs(pageId, target), cfg.openTimeoutMs, settings.cliPath)
-          } catch (e) {
-            orca.log(`open: could not focus tab ${pageId}: ${errMsg(e)}`)
-          }
-        } else {
-          orca.log(`open ${item.key}: tab create returned no page id (output: ${snippet(created)})`)
-        }
-        if (!web && item.kind === 'claude' && thumbs && pageId) thumbs.captureOpened(pageId, { ...item })
+        const wait = typeof clickedAt === 'number' && clickedAt > 0 ? `click->worker ${t0 - clickedAt}ms, ` : ''
+        orca.log(`open ${item.key}: ${pane}; ${wait}prepare ${tReady - t0}ms, pane ${tPane - tReady}ms, create ${Date.now() - tPane}ms`)
         return { ok: true, where: 'orca' }
       } catch (e) {
         if (e instanceof CliError && e.code === 'cli_not_found') return { ok: false, reason: errMsg(e) }
@@ -691,8 +778,8 @@ export function createWorker(deps: WorkerDeps): {
       orca.panels.handle('artifacts.list', (input) => list(((input as { scope?: Scope } | undefined)?.scope ?? 'all') as Scope)),
       orca.panels.handle('artifacts.refresh', (input) => refresh(Boolean((input as { full?: boolean } | undefined)?.full))),
       orca.panels.handle('artifacts.open', (input) => {
-        const i = (input ?? {}) as { key?: string; mode?: OpenMode }
-        return open(i.key as string, i.mode ?? 'tab')
+        const i = (input ?? {}) as { key?: string; mode?: OpenMode; clickedAt?: number }
+        return open(i.key as string, i.mode ?? 'tab', i.clickedAt)
       }),
       orca.panels.handle('artifacts.hide', async (input) =>
         hide((input as { key: string })?.key, Boolean((input as { hidden: boolean })?.hidden))
