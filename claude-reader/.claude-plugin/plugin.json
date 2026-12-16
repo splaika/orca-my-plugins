@@ -1,0 +1,6 @@
+{
+  "name": "sanbo-board-reader",
+  "version": "0.1.0",
+  "description": "Prints an artifact board's documents as JSON, without a model turn. Read only.",
+  "author": { "name": "splaika" }
+}
