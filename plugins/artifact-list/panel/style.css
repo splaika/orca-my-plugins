@@ -288,6 +288,12 @@ html, body { overflow-x: hidden; }
 .av-toast { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .av-toast span { flex: 1 1 160px; min-width: 0; }
 .av-toast-act { flex: none; }
+/* Opening: from the click until Orca has the tab in front */
+.av-toast.is-busy { flex-wrap: nowrap; }
+.av-toast.is-busy .av-icon { flex: none; animation: av-spin 0.9s linear infinite; }
+.av-toast.is-busy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.av-list-item.is-opening .av-list-kind { animation: av-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .av-toast.is-busy .av-icon, .av-list-item.is-opening .av-list-kind { animation: none; } }
 /* Same-title rows merged into one: a small count, and the older ones in the detail */
 .av-list-dup { flex: none; font: 10.5px/16px var(--av-mono); padding: 0 5px; border-radius: 4px; color: var(--av-muted-fg); border: 1px solid var(--av-border); }
 .av-list-item.is-sel .av-list-dup { margin-top: 1px; }
