@@ -58,6 +58,9 @@ function fakeIndexer() {
 
 type SetupOpts = {
   runCli?: (args: string[]) => Promise<unknown>
+  /** A waiting CLI process is ready, so commands are quick. */
+  quick?: boolean
+  config?: Record<string, number>
   ctx?: unknown
   settings?: Record<string, string | boolean>
   /** What the plugin's storage holds before the worker starts. */
@@ -106,7 +109,8 @@ async function setup(opts: SetupOpts = {}) {
       return opts.runCli ? opts.runCli(args) : {}
     },
     killCli: () => void killed++,
-    config: { throttleMs: 20, debounceMs: 30, staleMs: 60_000 },
+    ...(opts.quick ? { warmCli: async () => true } : {}),
+    config: { throttleMs: 20, debounceMs: 30, staleMs: 60_000, tabPollMs: 2, primeDelayMs: 1, ...opts.config },
     pathsEnv,
     thumbsDir: opts.thumbsDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'worker-thumbs-')),
     thumbIo: opts.thumbIo,
@@ -894,25 +898,117 @@ test('a page that never finishes loading is not opened again elsewhere; a create
   await s.worker.deactivate()
 })
 
-test('a switch that only timed out does not make an open tab forgotten', async () => {
+test('a switch that fails is not tried again: the item opens in a new tab at once', async () => {
   const tabs = fakeTabs()
-  let timeouts = 0
+  let fails = 0
   const s = await setup({
     runCli: async (args) => {
-      if (args[1] === 'switch' && timeouts-- > 0) throw new CliError('cli_timeout', 'Orca CLI timed out after 15s')
+      if (args[1] === 'switch' && fails-- > 0) throw new CliError('cli_failed', 'Could not reset stale helper session orca-tab-p1; retry after agent-browser exits')
       return tabs.runCli(args)
     }
   })
   const go = async (): Promise<string[]> => {
     s.cliCalls.length = 0
-    await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+    assert.deepEqual(await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' }), { ok: true, where: 'orca' })
     await sleep(5)
     return steps(s.cliCalls)
   }
   await go() // p1
-  timeouts = 1
-  assert.deepEqual(await go(), [LIST, 'switch p1', 'switch p1'], 'tried once more, then shown')
-  assert.equal(tabs.open.length, 1)
+  fails = 1
+  assert.deepEqual(await go(), [LIST, 'switch p1', A, LIST]) // p2
+  assert.deepEqual(s.cliCalls[2].args.slice(-3), ['--split', 'right', '--focus'], 'Orca joins the artifact pane when there is one')
+  assert.deepEqual(await go(), [LIST, 'switch p2'])
+  await s.worker.deactivate()
+})
+
+/** `tab create` as Orca does it: the tab is there at once, the answer comes when the page has loaded. */
+function slowPages(tabs: ReturnType<typeof fakeTabs>) {
+  const loading: (() => void)[] = []
+  return {
+    finishAll: () => loading.splice(0).forEach((f) => f()),
+    loading,
+    runCli: async (args: string[]) => {
+      if (args[0] === 'eval') return { result: 0 }
+      const r = await tabs.runCli(args)
+      if (args[1] === 'create') await new Promise<void>((res) => loading.push(res))
+      return r
+    }
+  }
+}
+
+test('quick cli: open returns when the tab is there, not when its page has loaded; then the tab is made ready for commands', async () => {
+  const pages = slowPages(fakeTabs())
+  const s = await setup({ quick: true, runCli: pages.runCli })
+  assert.deepEqual(await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' }), { ok: true, where: 'orca' })
+  assert.equal(pages.loading.length, 1, 'still loading')
+  assert.ok(!s.cliCalls.some((c) => c.args[0] === 'eval'))
+  pages.finishAll()
+  await waitFor(() => s.cliCalls.some((c) => c.args[0] === 'eval'))
+  assert.deepEqual(s.cliCalls.find((c) => c.args[0] === 'eval')?.args, ['eval', '--page', 'p1', '--expression', '0'])
+  s.cliCalls.length = 0
+  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+  assert.deepEqual(steps(s.cliCalls), [LIST, 'switch p1'], 'the id claude.ai sent it on to was learned')
+  await s.worker.deactivate()
+})
+
+test('quick cli: two clicks in a row share one pane, and the second does not wait for the first page', async () => {
+  const pages = slowPages(fakeTabs())
+  const s = await setup({ quick: true, runCli: pages.runCli })
+  const both = ['claude:a', 'visual:c/x.html'].map((key) => s.worker.request('artifacts.open', { key, mode: 'beside' }))
+  assert.deepEqual(await Promise.all(both), [{ ok: true, where: 'orca' }, { ok: true, where: 'orca' }])
+  assert.equal(pages.loading.length, 2)
+  const creates = s.cliCalls.filter((c) => c.args[1] === 'create').map((c) => c.args)
+  assert.deepEqual(creates.map((a) => a.includes('--split')), [true, false])
+  assert.ok(!steps(s.cliCalls).includes('switch p1'), 'a switch to a loading tab would wait for its page')
+  // back to the first one while it still loads: it is switched to, not opened again
+  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+  assert.equal(steps(s.cliCalls).at(-1), 'switch p1')
+  // and the one in front is simply there
+  const n = s.cliCalls.length
+  await s.worker.request('artifacts.open', { key: 'visual:c/x.html', mode: 'beside' })
+  assert.deepEqual(steps(s.cliCalls.slice(n)), [LIST])
+  pages.finishAll()
+  await s.worker.deactivate()
+})
+
+test('quick cli: a closed tab is seen in the list and not switched to', async () => {
+  const tabs = fakeTabs()
+  const s = await setup({ quick: true, runCli: async (args) => (args[0] === 'eval' ? {} : tabs.runCli(args)) })
+  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+  await sleep(5)
+  tabs.open.length = 0
+  s.cliCalls.length = 0
+  await s.worker.request('artifacts.open', { key: 'claude:a', mode: 'beside' })
+  assert.deepEqual(steps(s.cliCalls).slice(0, 2), [LIST, A])
+  await s.worker.deactivate()
+})
+
+test('a switch that hangs is given up on, does not hold up the next click, and cannot cover the new tab later', async () => {
+  const tabs = fakeTabs()
+  let hang: Promise<void> | null = null
+  const s = await setup({
+    quick: true,
+    config: { switchWaitMs: 40 },
+    runCli: async (args) => {
+      if (args[0] === 'eval') return {}
+      if (args[1] === 'switch' && args[3] === 'p1' && hang) await hang
+      return tabs.runCli(args)
+    }
+  })
+  const go = (key: string) => s.worker.request('artifacts.open', { key, mode: 'beside' })
+  await go('claude:a') // p1
+  await sleep(5)
+  let release!: () => void
+  hang = new Promise((r) => (release = r))
+  s.cliCalls.length = 0
+  const t0 = Date.now()
+  assert.deepEqual(await go('claude:a'), { ok: true, where: 'orca' }) // p2
+  assert.ok(Date.now() - t0 < 1000)
+  assert.deepEqual(steps(s.cliCalls).slice(0, 3), [LIST, 'switch p1', A])
+  await sleep(5)
+  s.cliCalls.length = 0
+  release() // the old tab comes to the front after all
+  await waitFor(() => steps(s.cliCalls).includes('switch p2'))
   await s.worker.deactivate()
 })
 
