@@ -18,6 +18,25 @@
 
 `@<名前>` はプラグインごとのブランチ（そのプラグインだけをルートに置いたもの）。更新は `orca plugin update --all` で、そのブランチの最新コミットに追いつく。権限が増えた更新だけ再承認を求められる。タグは使わない。
 
+## ペット（黒柴 ドット絵 v4）
+
+![黒柴 ドット絵 v4 の動きの一覧](pets/kuro-shiba-pixel-v4.gif)
+
+Orca のプラグインにはペットを入れられないので、`orca plugin install` ではなく、ダウンロードして Orca のメニューから取り込む。
+
+1. PowerShell に次の3行を貼る。「ダウンロード」に `kuro-shiba-pixel-v4.codex-pet` フォルダができる。
+
+   ```powershell
+   $d = "$HOME\Downloads\kuro-shiba-pixel-v4.codex-pet"; New-Item -ItemType Directory -Force $d | Out-Null
+   $u = 'https://raw.githubusercontent.com/splaika/orca-my-plugins/main/pets/kuro-shiba-pixel-v4.codex-pet'
+   'pet.json', 'spritesheet.png' | ForEach-Object { Invoke-WebRequest -UseBasicParsing "$u/$_" -OutFile "$d\$_" }
+   ```
+
+2. Orca の設定 →「実験的機能」で「ペット」をオンにする（もうペットが出ていれば飛ばす）。
+3. 画面下のステータスバーで、いまのペットの名前を押す →「ペットを選択」→「.codex-pet バンドルをインポートします…」→ 1 のフォルダを選ぶ。
+
+取り込むと、そのまま黒柴に切り替わる。ダウンロードしたフォルダは消してよい。`orca plugin update --all` では更新されないので、新しい版が出たら同じ手順で取り込み直す。
+
 ## 元にしたもの・ライセンス
 
 - `artifact-list` は [santii90/orca-plugin-artifact-viewer](https://github.com/santii90/orca-plugin-artifact-viewer)（MIT）の改造版。元の `LICENSE` をそのまま同梱。
