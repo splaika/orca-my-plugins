@@ -1269,6 +1269,19 @@
   else setInterval(function () { if (!document.hidden) load() }, 30000)
   setInterval(function () { if (state.data && !menuEl && !state.renamingKey && !state.confirmDeleteKey) render() }, 60000)
 
+  // Starting the orca command takes a second or two: have the worker start it when the pointer comes
+  // to the panel (or the panel is shown), so it is waiting by the time an item is clicked.
+  var warmedAt = 0
+  function warm() {
+    if (document.hidden || Date.now() - warmedAt < 20000 || !api || !api.plugin) return
+    warmedAt = Date.now()
+    api.plugin.request('artifacts.warm', {}).catch(function () {})
+  }
+  document.documentElement.addEventListener('pointerenter', warm)
+  document.addEventListener('focusin', warm)
+  document.addEventListener('visibilitychange', warm)
+
   render()
   load()
+  warm()
 })()

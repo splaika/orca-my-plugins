@@ -113,7 +113,8 @@ export function tabFocusArgs(pageId: string, worktreePath: string): string[] {
   return ['tab', 'switch', '--page', pageId, '--worktree', `path:${worktreePath}`, '--focus']
 }
 
-function childEnv(base: Record<string, string | undefined>, platform: string, home: string): NodeJS.ProcessEnv {
+/** The environment the CLI runs with: the worker's own lacks some folders the CLI needs on Windows. */
+export function childEnv(base: Record<string, string | undefined>, platform: string, home: string): NodeJS.ProcessEnv {
   const env = { ...base } as NodeJS.ProcessEnv
   if (platform === 'win32') {
     env.USERPROFILE ??= home
@@ -134,6 +135,36 @@ type ExecFileFn = (
     stderr?: string | Buffer
   ) => void
 ) => { kill(signal?: string): unknown }
+
+type Envelope = { ok?: boolean; result?: unknown; error?: { message?: string } | string }
+
+function envelopeOf(stdout: string): Envelope | null {
+  try {
+    const v: unknown = JSON.parse(stdout)
+    return v && typeof v === 'object' ? (v as Envelope) : null
+  } catch {
+    return null // not JSON
+  }
+}
+
+/** The result in what `orca … --json` printed; throws CliError('cli_failed') with Orca's message otherwise. */
+export function readAnswer(stdout: string, log: (msg: string) => void, stderr = '', exitMessage?: string): unknown {
+  const parsed = envelopeOf(stdout)
+  if (parsed?.ok === true) return parsed.result
+  const fail = (message: string, full?: string): CliError => {
+    log(`cli failed: ${full ?? message}`)
+    return new CliError('cli_failed', message)
+  }
+  if (parsed) {
+    const message = typeof parsed.error === 'string' ? parsed.error : parsed.error?.message
+    if (message) throw fail(message)
+    if (parsed.ok === false) throw fail('Orca CLI reported a failure without a message')
+    throw fail('Orca CLI returned an unexpected JSON shape', `unexpected JSON shape: ${stdout.slice(0, 500)}`)
+  }
+  const firstLine = stderr.split(/\r?\n/).find((l) => l.trim() !== '')?.trim().slice(0, 200)
+  const reason = firstLine || exitMessage?.split(/\r?\n/)[0]?.slice(0, 200)
+  throw fail(`Orca CLI returned no JSON${reason ? `: ${reason}` : ''}`, `no JSON; stderr=${stderr.slice(0, 1000)}; err=${exitMessage ?? '-'}`)
+}
 
 export type CliRunner = {
   run(cliPath: string, args: string[], timeoutMs: number): Promise<unknown>
@@ -178,36 +209,15 @@ export function createCliRunner(
           (err, stdout, stderr) => {
             settled = true
             if (child) children.delete(child)
-            type Envelope = { ok?: boolean; result?: unknown; error?: { message?: string } | string }
-            let parsed: Envelope | null = null
-            try {
-              const v: unknown = JSON.parse(String(stdout))
-              if (v && typeof v === 'object') parsed = v as Envelope
-            } catch {
-              // not JSON
-            }
-            if (parsed && parsed.ok === true) return resolve(parsed.result)
+            const parsed = envelopeOf(String(stdout))
             if (!parsed && err && (err.killed || err.signal)) {
               return reject(new CliError('cli_timeout', `Orca CLI timed out after ${Math.round(timeoutMs / 1000)}s`))
             }
-            const fail = (message: string, full?: string): void => {
-              log(`cli failed: ${full ?? message}`)
-              reject(new CliError('cli_failed', message))
+            try {
+              resolve(readAnswer(String(stdout), log, String(stderr ?? ''), err?.message))
+            } catch (e) {
+              reject(e)
             }
-            if (parsed) {
-              const apiError = parsed.error
-              const message = typeof apiError === 'string' ? apiError : apiError?.message
-              if (message) return fail(message)
-              if (parsed.ok === false) return fail('Orca CLI reported a failure without a message')
-              return fail('Orca CLI returned an unexpected JSON shape', `unexpected JSON shape: ${String(stdout).slice(0, 500)}`)
-            }
-            const errText = String(stderr ?? '')
-            const firstLine = errText.split(/\r?\n/).find((l) => l.trim() !== '')?.trim().slice(0, 200)
-            const reason = firstLine || err?.message?.split(/\r?\n/)[0]?.slice(0, 200)
-            fail(
-              `Orca CLI returned no JSON${reason ? `: ${reason}` : ''}`,
-              `no JSON; stderr=${errText.slice(0, 1000)}; err=${err?.message ?? '-'}`
-            )
           }
         )
         if (!settled) children.add(child)
