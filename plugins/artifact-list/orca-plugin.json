@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "artifact-list",
   "name": "アーティファクト一覧",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "この PC で Claude が作った claude.ai のアーティファクトと Orca のチャットの図を、Bot のチャットも含めて新しい順に右サイドバーへ並べ、押すと開く。santii90/orca-plugin-artifact-viewer を元にした改造版。",
   "author": {
     "name": "splaika",
