@@ -7,8 +7,10 @@ import { applyOpenUrls, applyTitles, asKeys, asOpenUrls, asTitles, cleanOpenUrl,
 import { assertPlainFile, defaultTrasher, deletableFile, type Trasher } from './trash.ts'
 import { execFile } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { CliError, createCliRunner, defaultFinderEnv, extractPageId, resolveCli, tabCreateArgs, tabFocusArgs, tabListArgs } from './cli.ts'
+import { CliError, childEnv, createCliRunner, defaultFinderEnv, evalArgs, extractPageId, readAnswer, resolveCli, tabCreateArgs, tabFocusArgs, tabListArgs } from './cli.ts'
+import { createWarmCli } from './warm.ts'
 import { addTab, asOpenTabs, latestTab, learnLanded, newTabOf, reusableTab, stillShows, type OpenTab } from './tabs.ts'
 import { createThumbManager, type CaptureIo, type ProcDeps, type ThumbManager } from './thumbs.ts'
 import { cacheFilePath, defaultPathsEnv, findBrowser, projectsDirsReport, thumbsDir, type PathsEnv, type ProjectsDirsReport } from './paths.ts'
@@ -35,6 +37,11 @@ export type WorkerDeps = {
   /** Runs `orca <args> --json`; rejects with CliError('cli_not_found') when the CLI is missing. */
   runCli(args: string[], timeoutMs: number, cliPathSetting?: string): Promise<unknown>
   killCli(): void
+  /**
+   * Gets a waiting CLI process ready (see warm.ts) and says whether commands are quick now, waiting up
+   * to `waitMs` for it. Absent or false = every `runCli` starts a process, 1.5 s or more on Windows.
+   */
+  warmCli?(waitMs: number, cliPathSetting?: string): Promise<boolean>
   config?: Partial<typeof DEFAULTS>
   /** Where Claude's folders and the cache live; defaults to the real machine. */
   pathsEnv?: PathsEnv
@@ -72,6 +79,19 @@ const DEFAULTS = {
   debounceMs: 3000,
   loadWaitMs: 5000,
   openTimeoutMs: 15_000,
+  /** How long an open waits for the waiting CLI while it is starting: less than two cold CLI runs. */
+  warmWaitMs: 3000,
+  /** How long to wait for `tab switch` before opening a new tab instead (quick / cold CLI). */
+  switchWaitMs: 1500,
+  coldSwitchWaitMs: 6000,
+  /** How long an open waits for the one before it to have its tab in place. */
+  turnWaitMs: 3000,
+  /** A tab opened this recently and still loading is taken to be in front: the next one just joins it. */
+  justOpenedMs: 10_000,
+  /** When to run the first command on a new tab after it has loaded (pages are busy right after). */
+  primeDelayMs: 2000,
+  /** How often to look whether a new tab is there (quick CLI only: a look takes a few ms). */
+  tabPollMs: 40,
   rootsTtlMs: 30 * 60_000,
   workspacesTtlMs: 30_000
 }
@@ -84,6 +104,15 @@ const ORPHAN_SOURCE = '会話の記録なし'
 const SCOPES: Scope[] = ['all', 'repo', 'worktree']
 
 const rootKey = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+/** `p`, or 'late' when it takes longer than `ms`. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | 'late'> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([p, new Promise<'late'>((res) => (timer = setTimeout(() => res('late'), ms)))])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const invalid = (message: string): Error => Object.assign(new Error(message), { code: 'invalid_params' })
 
@@ -108,6 +137,12 @@ export function createWorker(deps: WorkerDeps): {
   let openTabs: OpenTab[] | null = null
   /** Set when this Orca's `tab create` has no --focus: the tab is then shown with `tab switch`. */
   let createCannotFocus = false
+  /** Settles when the latest open has its tab in place; the next open waits for that. */
+  let placing: Promise<void> = Promise.resolve()
+  let openCount = 0
+  /** Tabs whose first page is still loading -> when they were opened. Orca runs a tab's commands one after
+   *  another, the load included, so a switch to one of these answers only after the load. */
+  const loadingTabs = new Map<string, number>()
   /** Chat visuals no transcript points to; refreshed after each full ("all") scan. */
   let orphans: Item[] = []
   let orphansDone = false
@@ -503,48 +538,78 @@ export function createWorker(deps: WorkerDeps): {
     }
   }
 
-  /** 'gone': Orca says the tab is not there. 'failed': it did not work, but the tab may still be open. */
-  async function focusTab(page: string, target: string): Promise<'ok' | 'gone' | 'failed'> {
-    try {
-      await deps.runCli(tabFocusArgs(page, target), cfg.openTimeoutMs, settings.cliPath)
-      return 'ok'
-    } catch (e) {
-      orca.log(`open: could not focus tab ${page}: ${errMsg(e)}`)
-      return /not found/i.test(errMsg(e)) ? 'gone' : 'failed'
-    }
+  type Focused = { state: 'ok' | 'gone' | 'failed' | 'late'; afterwards?: Promise<boolean> }
+  /**
+   * 'gone': Orca says the tab is not there. 'failed' / 'late': it did not work (in time), but the tab may
+   * still be open. Before its first command on a tab, Orca closes a left-over helper program for that tab
+   * and gives up after 3 s ("Could not reset stale helper session"), so a switch can take that long and
+   * then fail. `afterwards` tells whether a late one still brought its tab to the front.
+   */
+  async function focusTab(page: string, target: string, waitMs: number): Promise<Focused> {
+    const run = deps.runCli(tabFocusArgs(page, target), cfg.openTimeoutMs, settings.cliPath).then(
+      () => 'ok' as const,
+      (e) => {
+        orca.log(`open: could not focus tab ${page}: ${errMsg(e)}`)
+        return /not found/i.test(errMsg(e)) ? ('gone' as const) : ('failed' as const)
+      }
+    )
+    const state = await within(run, waitMs)
+    if (state !== 'late') return { state }
+    orca.log(`open: tab ${page} did not come to the front within ${waitMs}ms`)
+    return { state, afterwards: run.then((r) => r === 'ok') }
   }
 
-  type Pane = { how: 'shown' | 'joined' | 'none'; page?: string }
+  type Pane = { how: 'shown' | 'joined' | 'none'; page?: string; afterwards?: Promise<boolean> }
   /**
-   * 'beside': puts the artifact pane in front, so the next `tab create` lands in it. Each CLI run takes
-   * 1.5 s or more on Windows, so the tab we remember is tried right away, with the tab list fetched at
-   * the same time in case that tab is gone.
+   * 'beside': puts the artifact pane in front, so the next `tab create` lands in it.
    * `shown`: the item's own tab (`page`) was still open and is now in front. `joined`: an artifact pane is in front.
+   * `none`: there is none, or it did not come to the front: open beside the current pane, never try again.
+   * `open`: the tabs open now when the CLI is quick; with a cold CLI (1.5 s a run) the tab we remember is
+   * tried at once and the list fetched at the same time, in case that tab is gone.
    */
-  async function toArtifactPane(target: string, url: string, changedAt: number): Promise<Pane> {
+  async function toArtifactPane(target: string, url: string, changedAt: number, open: BrowserTab[] | null): Promise<Pane> {
     const known = await loadOpenTabs()
+    let waitMs = open ? cfg.switchWaitMs : cfg.coldSwitchWaitMs
     const own = reusableTab(known, target, url, changedAt)
-    const last = own ?? latestTab(known, target)
-    const listing = listTabs(target)
+    const listing = open ? Promise.resolve(open) : listTabs(target)
+    const showsOwn = (now: BrowserTab | undefined): boolean =>
+      // (that id is only learned after the load; read again: it may have been learned meanwhile)
+      !now || loadingTabs.has(now.browserPageId) || (!!own && stillShows(now.url, openTabs?.find((t) => t.page === own.page) ?? own))
     const arrived = async (page: string): Promise<Pane> => {
       if (page !== own?.page) return { how: 'joined' }
-      const now = (await listing)?.find((t) => t.browserPageId === page)
-      // read again: the id claude.ai sent the tab on to may have been learned meanwhile
-      if (!now || stillShows(now.url, openTabs?.find((t) => t.page === page) ?? own)) return { how: 'shown', page }
+      if (showsOwn((await listing)?.find((t) => t.browserPageId === page))) return { how: 'shown', page }
       forgetTab(page) // the owner went to another page in that tab: leave it, open a new one beside it
       return { how: 'joined' }
     }
-    const first = last ? await focusTab(last.page, target) : 'gone'
-    if (last && first === 'ok') return arrived(last.page)
-    if (last && first === 'gone') forgetTab(last.page)
-    // Any other open tab showing an artifact or chat visual: the one that only failed to come to the
-    // front, else the active one, else the last listed.
-    const ours = ((await listing) ?? []).filter(
-      (t) => (first === 'failed' || t.browserPageId !== last?.page) && (OPEN_URL.test(t.url) || known.some((k) => k.page === t.browserPageId))
-    )
-    const anchor = ours.find((t) => t.browserPageId === last?.page) ?? ours.find((t) => t.active === true) ?? ours[ours.length - 1]
-    if (!anchor || (await focusTab(anchor.browserPageId, target)) !== 'ok') return { how: 'none' }
-    return arrived(anchor.browserPageId)
+    /** Any open tab showing an artifact or chat visual: the active one, else the last one we opened, else the last listed. */
+    const anchorIn = (tabs: BrowserTab[], not?: string): string | undefined => {
+      const ours = tabs.filter((t) => t.browserPageId !== not && (OPEN_URL.test(t.url) || known.some((k) => k.page === t.browserPageId)))
+      const last = latestTab(known, target)?.page
+      return (ours.find((t) => t.active === true) ?? ours.find((t) => t.browserPageId === last) ?? ours[ours.length - 1])?.browserPageId
+    }
+    let page: string | undefined
+    if (open) {
+      const now = own && open.find((t) => t.browserPageId === own.page)
+      if (own && !now) forgetTab(own.page)
+      if (now && showsOwn(now)) {
+        page = now.browserPageId
+        if (loadingTabs.has(page)) {
+          if (now.active === true) return { how: 'shown', page }
+          waitMs = cfg.coldSwitchWaitMs // better than a second tab of a page that is on its way
+        }
+      } else {
+        const since = Date.now() - cfg.justOpenedMs
+        if (open.some((t) => (loadingTabs.get(t.browserPageId) ?? 0) > since)) return { how: 'joined' }
+        page = anchorIn(open)
+      }
+    } else page = (own ?? latestTab(known, target))?.page
+    let r: Focused = page ? await focusTab(page, target, waitMs) : { state: 'gone' }
+    if (r.state === 'gone') {
+      if (page) forgetTab(page)
+      page = anchorIn((await listing) ?? [], page)
+      if (page) r = await focusTab(page, target, waitMs)
+    }
+    return page && r.state === 'ok' ? arrived(page) : { how: 'none', afterwards: r.afterwards }
   }
 
   /** In the background, after the tab opened: remembers which id claude.ai sent it on to. */
@@ -555,30 +620,76 @@ export function createWorker(deps: WorkerDeps): {
     if (next !== openTabs) saveOpenTabs(next)
   }
 
-  /** Opens the URL in a new tab and shows it; the page id, or null when Orca did not report one. */
-  async function createTab(url: string, target: string, split: 'right' | undefined, web: boolean): Promise<string | null> {
+  /** The new tab for `url`, as soon as Orca lists it; null when `stop` settles first or the list fails. */
+  async function appears(url: string, target: string, before: BrowserTab[], stop: Promise<unknown>): Promise<string | null> {
+    let over = false
+    void stop.then(() => (over = true))
+    while (!over && !disposed) {
+      const now = await listTabs(target)
+      if (!now) return null
+      const fresh = now.filter((t) => !before.some((b) => b.browserPageId === t.browserPageId))
+      // right after it opened a tab may have no address yet
+      const page = newTabOf(url, fresh, []) ?? fresh.find((t) => t.active === true && /^(about:blank)?$/.test(t.url))?.browserPageId
+      if (page) return page
+      await within(stop, cfg.tabPollMs)
+    }
+    return null
+  }
+
+  type Created = { page: string | null; loaded: Promise<unknown> }
+  /**
+   * Opens the URL in a new tab and shows it; `page` is null when Orca did not report one. `tab create`
+   * answers only once the page has loaded, but the tab is in front long before that: with a quick CLI
+   * (`before` = the tabs open until now) this returns as soon as the tab is there, and `loaded` later.
+   */
+  async function createTab(url: string, target: string, split: 'right' | undefined, web: boolean, before: BrowserTab[] | null): Promise<Created> {
     const create = (focus: boolean) => deps.runCli(tabCreateArgs(url, target, split, web, focus), cfg.openTimeoutMs, settings.cliPath)
+    const creating = create(!createCannotFocus).catch((e) => {
+      if (createCannotFocus || !/unknown flag/i.test(errMsg(e))) throw e
+      createCannotFocus = true
+      return create(false)
+    })
+    const settled = creating.then(
+      () => {},
+      () => {}
+    )
+    if (before) {
+      const page = await appears(url, target, before, settled)
+      if (page && !createCannotFocus) return { page, loaded: settled }
+    }
     let created: unknown
     try {
-      created = await create(!createCannotFocus).catch((e) => {
-        if (createCannotFocus || !/unknown flag/i.test(errMsg(e))) throw e
-        createCannotFocus = true
-        return create(false)
-      })
+      created = await creating
     } catch (e) {
-      // `tab create` answers only once the page has loaded. When that takes too long the tab is usually
-      // there already: look for it, so the item is not opened a second time somewhere else.
+      // When loading takes too long the tab is usually there already: look for it, so the item is not
+      // opened a second time somewhere else.
       if (!(e instanceof CliError) || e.code !== 'cli_timeout') throw e
       const page = newTabOf(url, (await listTabs(target)) ?? [], await loadOpenTabs())
       if (!page) throw e
       orca.log(`open: the page is still loading in tab ${page}`)
       created = { browserPageId: page }
     }
-    const pageId = extractPageId(created)
-    if (!pageId) orca.log(`open: tab create returned no page id (output: ${snippet(created)})`)
+    const page = extractPageId(created)
+    if (!page) orca.log(`open: tab create returned no page id (output: ${snippet(created)})`)
     // The tab is already open, so a failed focus is logged, not reported as a failed open.
-    else if (createCannotFocus) await focusTab(pageId, target)
-    return pageId
+    else if (createCannotFocus) await focusTab(page, target, cfg.coldSwitchWaitMs)
+    return { page, loaded: Promise.resolve() }
+  }
+
+  /**
+   * Runs `place` after the open before it has its tab in place, so two quick clicks share one pane
+   * instead of each splitting the window. A stuck one is waited for only so long.
+   */
+  async function inTurn<T>(place: () => Promise<T>): Promise<T> {
+    const before = placing
+    let done!: () => void
+    placing = new Promise((r) => (done = r))
+    await within(before, cfg.turnWaitMs)
+    try {
+      return await place()
+    } finally {
+      done()
+    }
   }
 
   /** When the visual's file last changed on disk; a tab opened before that shows the old page. */
@@ -601,6 +712,7 @@ export function createWorker(deps: WorkerDeps): {
     if (typeof key !== 'string' || !key) throw invalid('key is required')
     if (mode !== 'tab' && mode !== 'beside') throw invalid('mode must be "tab" or "beside"')
     const t0 = Date.now()
+    const warming = deps.warmCli?.(cfg.warmWaitMs, settings.cliPath).catch(() => false)
     let item: Item | null
     try {
       item = await findItem(key)
@@ -635,24 +747,54 @@ export function createWorker(deps: WorkerDeps): {
     const own = item.orphan ? null : sources!.resolve(item.lastCwd, await knownWorkspaces()).openPath
     if (own && !targets.some((t) => rootKey(t) === rootKey(own))) targets.push(own)
     let lastError = 'Orca の中に開く場所がありません'
+    const quick = (await warming) ?? false
     const tReady = Date.now()
+    const wait = typeof clickedAt === 'number' && clickedAt > 0 ? `click->worker ${t0 - clickedAt}ms, ` : ''
+    const shownItem = item
+    /** 'beside': the first item opens in a split beside the current pane (the Bot chat); later ones join
+     *  that pane as tabs, so items never split against each other. 'tab': the pane in front. */
+    const place = async (target: string): Promise<void> => {
+      const mine = ++openCount
+      const tTurn = Date.now()
+      const before = quick ? await listTabs(target) : null
+      const pane: Pane = mode === 'beside' ? await toArtifactPane(target, url, changedAt, before) : { how: 'none' }
+      const tPane = Date.now()
+      let page = pane.page ?? null
+      let loaded: Promise<unknown> = Promise.resolve()
+      if (pane.how !== 'shown') {
+        ;({ page, loaded } = await createTab(url, target, mode === 'beside' && pane.how === 'none' ? 'right' : undefined, web, before))
+        if (page) saveOpenTabs(addTab(await loadOpenTabs(), { page, target, url, at: t0 }))
+      }
+      orca.log(
+        `open ${shownItem.key}: ${pane.how}; ${quick ? 'quick' : 'cold'} cli, ${wait}prepare ${tReady - t0}ms, turn ${tTurn - tReady}ms, pane ${tPane - tTurn}ms, create ${Date.now() - tPane}ms`
+      )
+      const opened = page
+      if (!opened) return
+      if (quick && pane.how !== 'shown') {
+        loadingTabs.set(opened, Date.now())
+        void loaded.then(() => loadingTabs.delete(opened))
+      }
+      // A switch given up on may still bring its older tab to the front: put the new one back there.
+      void pane.afterwards?.then((came) => {
+        if (came && mine === openCount && !disposed) void focusTab(opened, target, cfg.coldSwitchWaitMs)
+      })
+      void loaded.then(async () => {
+        if (disposed) return
+        if (!web && shownItem.kind === 'claude') {
+          if (pane.how !== 'shown') void rememberLanded(opened, target)
+          thumbs?.captureOpened(opened, { ...shownItem })
+        }
+        // Any first command makes Orca set up the tab for commands (see focusTab). Doing that now, with one
+        // that does nothing, keeps it out of the click that comes back to this tab.
+        if (!quick || pane.how === 'shown') return
+        setTimeout(() => {
+          if (!disposed) void deps.runCli(evalArgs(opened, '0'), cfg.openTimeoutMs, settings.cliPath).catch(() => {})
+        }, cfg.primeDelayMs).unref?.()
+      })
+    }
     for (const target of targets) {
       try {
-        // 'beside': the first item opens in a split beside the current pane (the Bot chat); later ones
-        // join that pane as tabs, so items never split against each other. 'tab': the pane in front.
-        const pane = mode === 'beside' ? await toArtifactPane(target, url, changedAt) : ({ how: 'none' } as Pane)
-        const tPane = Date.now()
-        let pageId: string | null = pane.page ?? null
-        if (pane.how !== 'shown') {
-          pageId = await createTab(url, target, mode === 'beside' && pane.how === 'none' ? 'right' : undefined, web)
-          if (pageId) {
-            saveOpenTabs(addTab(await loadOpenTabs(), { page: pageId, target, url, at: t0 }))
-            if (!web && item.kind === 'claude') void rememberLanded(pageId, target)
-          }
-        }
-        if (!web && item.kind === 'claude' && thumbs && pageId) thumbs.captureOpened(pageId, { ...item })
-        const wait = typeof clickedAt === 'number' && clickedAt > 0 ? `click->worker ${t0 - clickedAt}ms, ` : ''
-        orca.log(`open ${item.key}: ${pane.how}; ${wait}prepare ${tReady - t0}ms, pane ${tPane - tReady}ms, create ${Date.now() - tPane}ms`)
+        await inTurn(() => place(target))
         return { ok: true, where: 'orca' }
       } catch (e) {
         if (e instanceof CliError && e.code === 'cli_not_found') return { ok: false, reason: errMsg(e) }
@@ -798,6 +940,11 @@ export function createWorker(deps: WorkerDeps): {
         const i = (input ?? {}) as { key?: string; mode?: OpenMode; clickedAt?: number }
         return open(i.key as string, i.mode ?? 'tab', i.clickedAt)
       }),
+      // The owner is about to pick something: have a CLI process waiting by then.
+      orca.panels.handle('artifacts.warm', async () => {
+        void deps.warmCli?.(0, settings.cliPath).catch(() => {})
+        return { ok: true }
+      }),
       orca.panels.handle('artifacts.hide', async (input) =>
         hide((input as { key: string })?.key, Boolean((input as { hidden: boolean })?.hidden))
       ),
@@ -892,14 +1039,32 @@ let instance: ReturnType<typeof createWorker> | null = null
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const { Indexer } = await import('./indexer/index.ts')
   const runner = createCliRunner(undefined, undefined, (m) => orca.log(m))
+  const warm = createWarmCli({
+    platform: process.platform,
+    exists: existsSync,
+    env: childEnv(process.env, process.platform, os.homedir()),
+    log: (m) => orca.log(m)
+  })
   instance = createWorker({
     createIndexer: (opts) => new Indexer(opts) as unknown as IndexerLike,
     async runCli(args, timeoutMs, cliPathSetting) {
       const cli = resolveCli(cliPathSetting, defaultFinderEnv())
       if (!cli) throw new CliError('cli_not_found', CLI_HINT)
+      if (warm.isReady() && (args[0] === 'tab' || args[0] === 'eval')) {
+        return readAnswer(await warm.run(args, timeoutMs), (m) => orca.log(m))
+      }
       return runner.run(cli, args, timeoutMs)
     },
-    killCli: () => runner.killAll(),
+    async warmCli(waitMs, cliPathSetting) {
+      const cli = resolveCli(cliPathSetting, defaultFinderEnv())
+      if (!cli) return false
+      warm.start(cli)
+      return warm.ready(waitMs)
+    },
+    killCli: () => {
+      warm.stop()
+      runner.killAll()
+    },
     openExternal: (url) => openInDefaultBrowser(url)
   })
   await instance.activate(orca)

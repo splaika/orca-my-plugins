@@ -44,7 +44,14 @@ orca plugin dev request . artifacts.list --data '{"scope":"all"}'
 
 ### 開く速さ
 
-`orca` コマンドは1回動かすだけで Windows では 1.5 秒以上かかる（`orca --version` でも同じ）。開く速さは「続けて待つ回数」でほぼ決まるので、`src/worker.ts` の `toArtifactPane` と `createTab` は、待つ回数が増えないように作ってある。`orca plugin logs --plugin splaika.artifact-list` に、開くたびに `open <項目>: shown; click->worker 12ms, prepare 8ms, pane 2100ms, create 0ms` の形で段ごとの時間が出る（`shown` = 開いてあるタブに戻った、`joined` = 図の枠にタブを足した、`none` = 新しい枠で開いた）。
+`orca` コマンドは1回動かすだけで Windows では 1.3 秒以上（混んでいると 2〜4 秒）かかる。ほとんどはプログラムが立ち上がる時間で、命令そのものは数ミリ秒〜0.4 秒で終わる。そこで次のように作ってある。
+
+- **待たせておく**（`src/warm.ts`）: Orca に入っている CLI を1つだけ先に立ち上げ、標準入力で命令を渡す。パネルにマウスが来たとき（と開いたとき）に立ち上げ、10 分使わないか、プラグインのワーカーが止まると終わる。メモリは 100 MB 前後。中のファイルの場所（`resources/app.asar.unpacked/out/cli/cli-main.js`）は Orca の公開された決まりではないので、見つからない・動かないときは今までどおり `orca.exe` を毎回動かす（遅いが同じ動き）。macOS も今までどおり。
+- **読み込みを待たない**: `orca tab create` はページを読み終えるまで返事をしないが、タブはその前に出ている。`orca tab list` に出た時点で「開いた」とする。
+- **切り替え（`orca tab switch`）に頼らない**: Orca はタブごとに命令を順番に片づけ、最初の命令の前に補助プログラム（agent-browser）の片づけを最長 3 秒待つ。読み込み中のタブへの切り替えは読み終わるまで返らず、片づけが間に合わないと `Could not reset stale helper session` で失敗する。だから、開いたばかりのタブには切り替えず、切り替えは 1.5 秒で見切って新しいタブで開く。やり直しはしない。
+- **続けて押したとき**: 前の項目のタブが出るのだけを待つ（読み込みは待たない）。
+
+`orca plugin logs splaika.artifact-list` に、開くたびに `open <項目>: joined; quick cli, click->worker 6ms, prepare 4ms, turn 0ms, pane 12ms, create 134ms` の形で段ごとの時間が出る（`shown` = 開いてあるタブに戻った、`joined` = 図の枠にタブを足した、`none` = 隣の枠で開いた。`cold cli` は毎回 `orca.exe` を動かしたとき）。
 
 ## ライセンス
 
