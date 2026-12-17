@@ -48,3 +48,5 @@ Orca のプラグインにはペットを入れられないので、`orca plugin
 - `plugins.json`: どのプラグインをどの開発フォルダから写すかの対応表と、写さないもの（`node_modules`・`.orca`・`.git`・データファイルなど）。
 - `scripts/sync.ps1`: 開発フォルダ → `plugins/<name>` に写し、`orca plugin validate` を通し、公開前チェック（`scripts/scan.ps1`）を通ったときだけ `sync: <日時>` でコミットし、main と各プラグインのブランチを push する（強制 push はしない）。変化がなければ何もせず終わる。ログは `%LOCALAPPDATA%\orca-my-plugins-sync.log`。
 - `scripts/scan.ps1`: トークン・API キー・メールアドレス・個人名・個人のパス・Vault のパス・データファイルを探す。見つかったら push しない。
+- `artifact-list` は GitHub が正本。直すときはこのリポジトリの `plugins/artifact-list` をプルリクエストで直す。`plugins.json` に `devFolder` がないので、同期は開発フォルダから写さず、配布用ブランチの更新だけを続ける。
+- 本名を公開しないための歯止め：探す名前は、公開しないファイル `%LOCALAPPDATA%\orca-my-plugins-names.txt`（1 行に 1 つ）に書く。ないと名前の検査だけ飛ばして警告を出す。送るコミットの作者かコミッターのメールが GitHub の noreply でなければ、何も push しない。
