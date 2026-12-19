@@ -1,4 +1,4 @@
-// The owner's own actions across every bot: what each bot is waiting on the owner for,
+// The owner's own actions across every bot: what each bot is waiting on ひだきさん for,
 // with the bot and the chat it came from. Read on open and on the refresh button.
 import {
   atom,

@@ -9,7 +9,7 @@
     { "name": "artifact-list" },
     { "name": "verdict-inbox",    "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\haddock" },
     { "name": "aquarium",         "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\aquarium-panel" },
-    { "name": "health-dashboard", "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\hawkfish\\health-dashboard" },
+    { "name": "health-dashboard" },
     { "name": "notes-local",      "devFolder": "%USERPROFILE%\\orca\\workspaces\\general\\obsidian-notes-pr\\owner-build" },
     { "name": "office-viewer",    "devFolder": "C:\\dev\\office-viewer" }
   ]
