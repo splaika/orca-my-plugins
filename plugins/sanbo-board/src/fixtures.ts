@@ -11,10 +11,9 @@ const task = (id: string, title: string, due: string, more: Partial<Task> = {}):
   title,
   due,
   why: '',
+  status: 'todo',
   project: null,
-  snooze: null,
   reply: null,
-  waiting: false,
   ...more
 })
 
@@ -22,16 +21,15 @@ export function sampleSnapshot(readAt = Date.now() - 3 * 60 * 1000): Snapshot {
   return {
     readAt,
     hidden: 0,
+    undecided: 2,
     tasks: [
       task('t1', 'みどり商事へ見積もりの回答を催促する', inDays(-6), {
         why: '先週の月曜に送付済み。金額の確認に時間がかかっているとのこと。',
         project: 'みどり商事',
-        waiting: true,
         reply: {
           kind: 'checking',
           who: 'みどり商事 青山さん',
           summary: '部内で金額を確認中。週明けに返事をもらえる見込み。',
-          next: '青山さん：部長の承認を取る',
           checkedAt: Date.now() - 2 * 60 * 60 * 1000
         }
       }),
@@ -40,15 +38,15 @@ export function sampleSnapshot(readAt = Date.now() - 3 * 60 * 1000): Snapshot {
       task('t4', 'そらまめ製作所の契約書を確認する', inDays(0), {
         why: '第 4 条の期間だけ見直しが必要。',
         project: 'そらまめ製作所',
-        snooze: inDays(0)
+        status: 'snoozed'
       }),
       task('t5', '新しい提案書の構成を決める', inDays(1), { project: '提案づくり' }),
       task('t6', 'デモ環境の動作を確かめる', inDays(9), { why: '来月の説明会で使う。' }),
-      task('t7', '来期の計画を下書きする', inDays(20), { snooze: inDays(5) })
+      task('t7', '来期の計画を下書きする', inDays(5), { status: 'snoozed' })
     ],
     goals: [
-      { id: 'g1', title: '説明会を 3 回ひらく', due: inDays(-3), snooze: null },
-      { id: 'g2', title: '提案書のひな形をそろえる', due: inDays(30), snooze: null }
+      { id: 'g1', title: '説明会を 3 回ひらく', due: inDays(-3) },
+      { id: 'g2', title: '提案書のひな形をそろえる', due: inDays(30) }
     ]
   }
 }

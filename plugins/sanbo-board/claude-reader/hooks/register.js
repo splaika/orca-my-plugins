@@ -5,7 +5,7 @@ const SERVER = 'claude-artifacts'
 const COMMAND = 'sanbo-board-read'
 /** ../../src/reader.ts looks for this before the JSON. */
 const MARK = 'SANBO_BOARD_V1 '
-const COLLECTIONS = ['acts', 'actions', 'taskmeta', 'loose', 'goals', 'replies', 'projmeta', 'customproj']
+const COLLECTIONS = ['tasks', 'projects', 'goals', 'inbox']
 const MAX_PAGES = 20
 
 class ReadFailure extends Error {}

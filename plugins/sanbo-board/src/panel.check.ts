@@ -9,7 +9,7 @@ const HOUR_MS = 60 * 60 * 1000
 
 export default defineCheck({
   board: answering(sampleAnswer()),
-  empty: answering(sampleAnswer({ snapshot: { readAt: Date.now(), tasks: [], goals: [], hidden: 0 } })),
+  empty: answering(sampleAnswer({ snapshot: { readAt: Date.now(), tasks: [], goals: [], hidden: 0, undecided: 0 } })),
   unset: answering({ snapshot: null, boardUrl: null, problem: { code: 'no_url', detail: '' } }),
   failed: answering(
     sampleAnswer({

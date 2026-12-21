@@ -1,24 +1,24 @@
-// What counts as an open task and which group it belongs to. The rules are the board's own:
-// its day starts at 4:00, a put-off task is hidden until its day, and a project the board marks
-// as excluded is not counted.
-import type { Goal, Reply, Snapshot, Task } from './protocol'
+// What counts as an open task and which group it belongs to, by the board's v2 rules
+// (sanbo-board-v2.md): a task's state is its tasks/<id>.status and nothing else. The day starts
+// at midnight, and a project the board marks inactive is not counted.
+import type { Goal, Reply, Snapshot, Status, Task } from './protocol'
 
 type Json = Record<string, unknown>
 /** Collection name -> documents by id. */
 export type Documents = Record<string, Record<string, Json>>
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const DAY_START_MS = 4 * 60 * 60 * 1000
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
-const WAITING = /(返事|返信|回答|確認|連絡)(を)?待ち|待っている|待ってい|催促|確認中/
+const STATUSES: readonly Status[] = ['todo', 'doing', 'waiting', 'snoozed', 'done']
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const day = (v: unknown): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(str(v)) ? str(v) : null)
+const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {})
 const pad = (n: number): string => String(n).padStart(2, '0')
 
 /** The board's today, in this PC's time zone. */
 export function boardToday(now: number): string {
-  const d = new Date(now - DAY_START_MS)
+  const d = new Date(now)
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
@@ -41,59 +41,67 @@ export function shortDate(ymd: string): string {
   return `${m}/${d}（${WEEKDAYS[weekday(ymd)]}）`
 }
 
-function toReply(doc: Json | undefined): Reply | null {
-  if (!doc) return null
-  const kind = str(doc.kind)
-  const next = (doc.next && typeof doc.next === 'object' ? doc.next : {}) as Json
-  const checked = Date.parse(str(doc.checkedAt))
-  return {
-    kind: kind === 'answer' || kind === 'checking' || kind === 'question' ? kind : 'none',
-    who: str(doc.who),
-    summary: str(doc.summary),
-    next: [str(next.who), str(next.what)].filter(Boolean).join('：'),
-    checkedAt: Number.isNaN(checked) ? null : checked
-  }
+function toStatus(v: unknown): Status {
+  return STATUSES.find((s) => s === v) ?? 'todo'
 }
 
-/** `projectNames` fills in names the board keeps in its page rather than in its data. */
-export function toSnapshot(docs: Documents, readAt: number, projectNames: Record<string, string> = {}): Snapshot {
-  const { acts = {}, actions = {}, taskmeta = {}, loose = {}, goals = {}, replies = {}, projmeta = {}, customproj = {} } = docs
+/** What the mail watcher wrote in tasks/<id>.wait, or null when nothing came back to show. */
+function toReply(wait: Json): Reply | null {
+  const kind = str(wait.kind)
+  const checked = Date.parse(str(wait.checkedAt))
+  const reply: Reply = {
+    kind: kind === 'answer' || kind === 'checking' || kind === 'question' ? kind : 'none',
+    who: str(wait.who),
+    summary: str(wait.summary),
+    checkedAt: Number.isNaN(checked) ? null : checked
+  }
+  return reply.summary || reply.checkedAt !== null ? reply : null
+}
 
-  // A one-off note is a task only when it has a day; its id gets the board's L_ prefix.
-  const notes = Object.entries(loose)
-    .filter(([, d]) => d.kind === 'today' || d.kind === 'dated')
-    .map(([id, d]): [string, Json] => [`L_${id}`, { ...d, why: d.memo }])
+/** The day a task's group is decided by: the snooze's end, the next check, or the due date. */
+function effectiveDay(status: Status, d: Json): string | null {
+  if (status === 'snoozed') return day(d.snoozeUntil)
+  if (status === 'waiting') return day(obj(d.wait).nextCheck)
+  return day(d.due)
+}
+
+const isOpen = (d: Json): boolean => toStatus(d.status) !== 'done' && d.archived !== true && d.dropped !== true
+
+/** `projectNames` fills in names the board's projects collection does not have. */
+export function toSnapshot(docs: Documents, readAt: number, projectNames: Record<string, string> = {}): Snapshot {
+  const { tasks = {}, projects = {}, goals = {}, inbox = {} } = docs
+  const inactive = (p: string): boolean => projects[p]?.active === false
+  const nameOf = (p: string): string | null => str(projects[p]?.name) || projectNames[p] || null
 
   let hidden = 0
-  const tasks: Task[] = []
-  for (const [id, d] of [...Object.entries(acts), ...notes]) {
-    if (actions[id]?.done === true) continue
-    const project = str(taskmeta[id]?.p) || str(d.p)
-    if (projmeta[project]?.ex === true) {
+  const open: Task[] = []
+  for (const [id, d] of Object.entries(tasks)) {
+    if (!isOpen(d)) continue
+    const project = str(d.project)
+    if (inactive(project)) {
       hidden++
       continue
     }
-    const title = str(d.t)
-    const why = str(d.why)
-    tasks.push({
+    const status = toStatus(d.status)
+    open.push({
       id,
-      title: title || '（題名なし）',
-      due: day(d.due),
-      why,
-      project: str(customproj[project]?.name) || projectNames[project] || null,
-      snooze: day(taskmeta[id]?.snooze),
-      reply: toReply(replies[id]),
-      waiting: WAITING.test(`${title} ${why}`)
+      title: str(d.title) || '（題名なし）',
+      status,
+      due: effectiveDay(status, d),
+      why: str(d.reason),
+      project: nameOf(project),
+      reply: toReply(obj(d.wait))
     })
   }
 
   const openGoals: Goal[] = []
   for (const [id, d] of Object.entries(goals)) {
     const due = day(d.due)
-    if (d.status === 'done' || !due) continue
-    openGoals.push({ id, title: str(d.title) || '（題名なし）', due, snooze: day(taskmeta[id]?.snooze) })
+    if (!due || !isOpen(d) || inactive(str(d.project))) continue
+    openGoals.push({ id, title: str(d.title) || '（題名なし）', due })
   }
-  return { readAt, tasks, goals: openGoals, hidden }
+  const undecided = Object.values(inbox).filter((d) => d.status === 'new').length
+  return { readAt, tasks: open, goals: openGoals, hidden, undecided }
 }
 
 export type BoardView = {
@@ -113,25 +121,23 @@ const byDue = (a: { due: string | null }, b: { due: string | null }): number =>
 export function groupByDue(snapshot: Snapshot, now: number): BoardView {
   const today = boardToday(now)
   const daysToSunday = (7 - weekday(today)) % 7
-  const asleep = (x: { snooze: string | null }): boolean => x.snooze !== null && x.snooze > today
   const view: BoardView = { today, overdue: [], dueToday: [], week: [], later: [], snoozed: 0, goals: [] }
   for (const task of snapshot.tasks.slice().sort(byDue)) {
-    if (asleep(task)) {
-      view.snoozed++
-      continue
-    }
     if (!task.due) {
-      view.later.push(task)
+      // A snooze without an end day has nothing to come back on.
+      if (task.status === 'snoozed') view.snoozed++
+      else view.later.push(task)
       continue
     }
     const left = daysBetween(today, task.due)
-    if (left < 0) view.overdue.push(task)
-    // Put off until today: it comes back today, even when it is due later.
-    else if (left === 0 || task.snooze === today) view.dueToday.push(task)
+    if (task.status === 'snoozed' && left > 0) view.snoozed++
+    // A wait is never overdue: a past next check means it is to be looked at today.
+    else if (left < 0) (task.status === 'waiting' ? view.dueToday : view.overdue).push(task)
+    else if (left === 0) view.dueToday.push(task)
     else if (left <= daysToSunday) view.week.push(task)
     else view.later.push(task)
   }
-  view.goals = snapshot.goals.filter((g) => !asleep(g)).sort(byDue)
+  view.goals = snapshot.goals.slice().sort(byDue)
   return view
 }
 
