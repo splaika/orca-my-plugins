@@ -24,7 +24,7 @@ async function withWorker(
   }
 }
 
-const one: Documents = { acts: { a: { t: 'A', due: '2026-12-16', why: '', p: 'x' } } }
+const one: Documents = { tasks: { a: { title: 'A', status: 'todo', due: '2026-12-16', project: 'x' } } }
 
 test('reads, keeps a copy, and still shows it when the next read fails', async () => {
   let fail = false

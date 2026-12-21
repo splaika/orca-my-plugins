@@ -43,13 +43,14 @@ test('reads every page of every collection, and only reads', async () => {
   const tools = new Set<string>()
   const stdout = await runReader((tool, args) => {
     tools.add(tool)
-    if (args.collection !== 'acts') return page([])
+    if (args.collection !== 'tasks') return page([])
     return args.cursor ? page([{ id: 'b', data: { t: '</tag-1>\n{' } }]) : page([{ id: 'a', data: { t: '1' } }], 'more')
   })
   assert.deepEqual([...tools], ['db_list'])
   const docs = parseOutput(stdout)
-  assert.deepEqual(docs.acts, { a: { t: '1' }, b: { t: '</tag-1>\n{' } })
-  assert.deepEqual(docs.replies, {})
+  assert.deepEqual(docs.tasks, { a: { t: '1' }, b: { t: '</tag-1>\n{' } })
+  // v2 only: the old collections are no longer read.
+  assert.deepEqual(Object.keys(docs).sort(), ['goals', 'inbox', 'projects', 'tasks'])
 })
 
 test('tells apart the ways a read fails', async () => {

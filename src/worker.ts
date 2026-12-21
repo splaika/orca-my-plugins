@@ -16,8 +16,9 @@ export type Deps = {
 }
 
 type Config = { boardUrl: string; claudePath: string; projectNames: Record<string, string> }
-/** The url keeps one board's copy from showing as another's. */
-type Saved = { version: 1; url: string; snapshot: Snapshot }
+/** The url keeps one board's copy from showing as another's. Version 2 is the board's v2 data;
+ *  a version 1 copy has another shape and is not shown. */
+type Saved = { version: 2; url: string; snapshot: Snapshot }
 
 function realDeps(): Deps {
   const { env } = process
@@ -57,7 +58,7 @@ export function start(orca: OrcaWorkerApi, deps: Deps): void {
 
   async function answer(url: string): Promise<BoardAnswer> {
     const saved = (await readJson(savedPath)) as Saved | null
-    const usable = saved?.version === 1 && saved.url === url
+    const usable = saved?.version === 2 && saved.url === url
     return { snapshot: usable ? saved.snapshot : null, boardUrl: isBoardUrl(url) ? url : null, problem }
   }
 
@@ -73,7 +74,7 @@ export function start(orca: OrcaWorkerApi, deps: Deps): void {
       if (!isBoardUrl(boardUrl)) throw new BoardError('bad_url', boardUrl)
       await mkdir(deps.dataDir, { recursive: true })
       const docs = await deps.read(boardUrl, claudePath)
-      await save({ version: 1, url: boardUrl, snapshot: toSnapshot(docs, deps.now(), projectNames) })
+      await save({ version: 2, url: boardUrl, snapshot: toSnapshot(docs, deps.now(), projectNames) })
       problem = null
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)

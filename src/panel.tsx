@@ -99,7 +99,7 @@ function Tile({ label, count, tone }: { label: string; count: number; tone: Tone
   )
 }
 
-function Detail({ task, today }: { task: Task; today: string }) {
+function Detail({ task }: { task: Task }) {
   const { reply } = task
   return (
     <Box padding="sm" gap="sm" background="muted" radius="md">
@@ -117,19 +117,11 @@ function Detail({ task, today }: { task: Task; today: string }) {
           <Text size="sm">{reply.summary || '（中身は書かれていません）'}</Text>
         </Stack>
       ) : null}
-      {reply?.next ? (
-        <Stack gap="none">
-          <Text size="xs" muted>
-            次の一手
-          </Text>
-          <Text size="sm">{reply.next}</Text>
-        </Stack>
-      ) : null}
       {reply?.checkedAt ? (
         <Text size="xs" muted>{`返事は ${clock(reply.checkedAt)} に確認`}</Text>
       ) : null}
-      {task.snooze && task.snooze <= today ? (
-        <Text size="xs" muted>{`${shortDate(task.snooze)} まで先送りしていました`}</Text>
+      {task.status === 'snoozed' && task.due ? (
+        <Text size="xs" muted>{`${shortDate(task.due)} まで先送りしていました`}</Text>
       ) : null}
     </Box>
   )
@@ -151,14 +143,14 @@ function TaskRow({ task, today, tone }: { task: Task; today: string; tone: Tone 
             </Text>
           ) : null}
           {reply ? <Badge tone={reply.tone}>{reply.label}</Badge> : null}
-          {task.snooze && task.snooze <= today ? <Badge>先送りから戻った</Badge> : null}
+          {task.status === 'snoozed' ? <Badge>先送りから戻った</Badge> : null}
           {task.project ? (
             <Text size="xs" muted>
               {task.project}
             </Text>
           ) : null}
         </Row>
-        {open ? <Detail task={task} today={today} /> : null}
+        {open ? <Detail task={task} /> : null}
       </Stack>
     </ListItem>
   )
@@ -219,7 +211,8 @@ function Board({ answer: a }: { answer: BoardAnswer }) {
   const shown = view.overdue.length + view.dueToday.length + view.week.length + view.later.length
   const aside = [
     view.snoozed ? `先送り中 ${view.snoozed} 件` : '',
-    snapshot.hidden ? `対象外の案件 ${snapshot.hidden} 件` : ''
+    snapshot.hidden ? `対象外の案件 ${snapshot.hidden} 件` : '',
+    snapshot.undecided ? `判断待ちの取り込み ${snapshot.undecided} 件` : ''
   ].filter(Boolean)
   return (
     <Stack gap="md">

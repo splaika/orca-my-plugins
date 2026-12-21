@@ -48,5 +48,5 @@ const REPLIES: Record<Reply['kind'], { label: string; tone: Tone }> = {
 /** Null for a task nobody owes an answer on. "Not looked at yet" is not "no reply". */
 export function replyLabel(task: Task): { label: string; tone: Tone } | null {
   if (task.reply) return REPLIES[task.reply.kind]
-  return task.waiting ? { label: '返事は未確認', tone: 'neutral' } : null
+  return task.status === 'waiting' ? { label: '返事は未確認', tone: 'neutral' } : null
 }
